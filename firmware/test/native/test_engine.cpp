@@ -256,6 +256,84 @@ int main() {
     CHECK(unpackSettings(v1.data(), v1.size(), s3, d3) && d3.minutes == 30 && s3.displayBrightness == 6 && std::string(s3.lang) == "ru");
   }
 
+  // ---- 2026-11-19: кривая переживает перезагрузку, закат в режиме колонки, «Звук» не портит настройку ----
+  {
+    std::vector<std::string> o;
+    int snd = 0;
+    Engine a;
+    a.send = [&](const wul::Frame& f) { o.push_back(hex(f)); };
+    a.playSound = [&](uint8_t, uint8_t) { ++snd; };
+    a.dusk.minutes = 30; a.dusk.music = true;
+    a.startDusk(T(2026, 11, 19, 1, 28));
+    const Engine::Snapshot sn = a.snapshot();
+    // «перезагрузка»: новый движок, кадров кривой не шлёт, второй записи сна нет
+    Engine b; std::vector<std::string> ob; int sndB = 0;
+    b.send = [&](const wul::Frame& f) { ob.push_back(hex(f)); };
+    b.playSound = [&](uint8_t, uint8_t) { ++sndB; };
+    b.dusk = a.dusk;
+    CHECK(b.restore(sn, T(2026, 11, 19, 1, 29)));
+    CHECK(b.mode == Mode::Dusk && b.duskEnd == T(2026, 11, 19, 1, 58) && sndB == 1);
+    CHECK(!has(ob, "03144FEE") && b.log.empty());
+    b.startDusk(T(2026, 11, 19, 1, 30));                        // повторный «Закат» — не второй поверх
+    CHECK(!has(ob, "03144FEE"));
+    b.tick(T(2026, 11, 19, 1, 58));
+    CHECK(b.mode == Mode::Idle && has(ob, "03145800"));
+    // устаревший снимок — не восстанавливаем
+    Engine c;
+    CHECK(!c.restore(sn, T(2026, 11, 19, 3, 0)) && c.mode == Mode::Idle);
+    // в режиме колонки снимок без мелодии
+    Engine k; int sndK = 0; k.playSound = [&](uint8_t, uint8_t) { ++sndK; }; k.externalAudio = true; k.dusk = a.dusk;
+    CHECK(k.restore(sn, T(2026, 11, 19, 1, 29)) && sndK == 0);
+    // закат в режиме колонки: ни мелодии, ни громкости часов (музыка с телефона)
+    Engine sp; std::vector<std::string> os; int sndS = 0;
+    sp.send = [&](const wul::Frame& f) { os.push_back(hex(f)); };
+    sp.playSound = [&](uint8_t, uint8_t) { ++sndS; };
+    sp.externalAudio = true; sp.dusk.music = true; sp.dusk.volume = 1;
+    sp.startDusk(T(2026, 11, 19, 1, 0));
+    CHECK(sndS == 0 && !has(os, "0414000001") && has(os, "03144FEE"));
+    // «Звук» во время заката глушит музыку, но настройку заката не трогает
+    a.onButton(0x07, 0, T(2026, 11, 19, 1, 30), 1000);
+    CHECK(a.dusk.music && has(o, "03145800"));
+    // будильник: снимок рассвета и звонка
+    Engine r; Alarm al; al.hour = 7; al.minute = 0; al.sunriseMin = 30; al.sound = true;
+    r.upsertAlarm(al, T(2026, 11, 19, 6, 0));
+    r.tick(T(2026, 11, 19, 6, 40));
+    CHECK(r.mode == Mode::Sunrise);
+    Engine r2; std::vector<std::string> o2; int snd2 = 0;
+    r2.send = [&](const wul::Frame& f) { o2.push_back(hex(f)); };
+    r2.playSound = [&](uint8_t, uint8_t) { ++snd2; };
+    r2.alarms = r.alarms;
+    CHECK(r2.restore(r.snapshot(), T(2026, 11, 19, 6, 41)) && r2.mode == Mode::Sunrise);
+    r2.tick(T(2026, 11, 19, 6, 42));
+    CHECK(!has(o2, "03144FFF"));                                 // рассвет не перезапущен (раньше ронял лампу до 1)
+    r2.tick(T(2026, 11, 19, 7, 0));
+    CHECK(r2.mode == Mode::Ringing && snd2 == 1);
+    Engine r3; int snd3 = 0; r3.playSound = [&](uint8_t, uint8_t) { ++snd3; }; r3.alarms = r.alarms;
+    CHECK(r3.restore(r2.snapshot(), T(2026, 11, 19, 7, 2)) && r3.mode == Mode::Snoozed);
+    r3.tick(T(2026, 11, 19, 7, 2));
+    CHECK(r3.mode == Mode::Ringing && snd3 == 1);                // звонок доигрывает
+    r3.stopAlarm(T(2026, 11, 19, 7, 3));
+    Engine r4; r4.alarms = r.alarms; int snd4 = 0; r4.playSound = [&](uint8_t, uint8_t) { ++snd4; };
+    r4.restore(r3.snapshot(), T(2026, 11, 19, 7, 3, 30));
+    r4.tick(T(2026, 11, 19, 7, 3, 30));
+    CHECK(r4.mode == Mode::Idle && snd4 == 0);                   // остановленный — снова не звенит
+    // сразу после связи рассвет ждёт ответ 4C (горит ли лампа)
+    Engine w; std::vector<std::string> ow;
+    w.send = [&](const wul::Frame& f) { ow.push_back(hex(f)); };
+    w.upsertAlarm(al, T(2026, 11, 19, 6, 0));
+    w.onConnected(T(2026, 11, 19, 6, 40));
+    w.tick(T(2026, 11, 19, 6, 40, 1));
+    CHECK(w.mode == Mode::Idle);
+    w.onClockValue(0x4C, {0, 7, 0, 7});                          // горит на 7
+    w.tick(T(2026, 11, 19, 6, 40, 2));
+    CHECK(w.mode == Mode::Sunrise && !has(ow, "03144FFF"));      // своя рампа от 7, без кривой часов
+    // настройки v4: усиление и подтверждение Bluetooth
+    Settings g; g.outputGain = 35; g.btConfirm = false; Dusk gd;
+    auto gb = packSettings(g, gd); Settings g2; Dusk gd2;
+    CHECK(unpackSettings(gb.data(), gb.size(), g2, gd2) && g2.outputGain == 35 && !g2.btConfirm);
+    Settings g3; CHECK(g3.outputGain == 50 && g3.btConfirm);     // старые настройки (v3) — вдвое тише, с подтверждением
+  }
+
   printf(fails ? "\n%d CHECK(s) FAILED\n" : "\nДВИЖОК: все сценарии совпали с поведением приложения\n", fails);
   return fails ? 1 : 0;
 }

@@ -38,6 +38,7 @@ LocalTime Engine::doneOf(uint8_t id) const {
 }
 
 void Engine::markDone(uint8_t id, LocalTime occ) {
+  lastDoneId_ = id; lastDoneOcc_ = occ;
   for (size_t i = 0; i + 1 < done_.size(); i += 2) if (done_[i] == id) { done_[i + 1] = occ; return; }
   done_.push_back(id); done_.push_back(occ);
 }
@@ -157,7 +158,8 @@ void Engine::startDusk(LocalTime now) {
   if (mode != Mode::Idle) return;
   out(wul::setDuskProfile(dusk.minutes, 0xFF));                         // 49 [мин, FF]
   out(wul::duskStart());                                                // 4F EE
-  if (dusk.music) {
+  duskMusic_ = dusk.music && !externalAudio;                            // колонка: играет телефон, не мешаем
+  if (duskMusic_) {
     out(wul::audioPlay());                                              // 58 02
     out(wul::setVolume(dusk.volume));
     volume = dusk.volume;
@@ -176,13 +178,13 @@ void Engine::startDusk(LocalTime now) {
 void Engine::stopDusk(LocalTime /*now*/, bool lightOffToo) {
   if (mode != Mode::Dusk) return;
   out(wul::curveStop());                                                // 4F 00
-  if (dusk.music) {
+  if (duskMusic_) {
     out(wul::audioStop());                                              // 58 00
     out(wul::setVolume(0));
     volume = 0;
     if (stopSound) stopSound();
   }
-  mode = Mode::Idle; duskEnd = 0;
+  mode = Mode::Idle; duskEnd = 0; duskMusic_ = false;
   if (lightOffToo) lightOff();                                          // «Погасить»: иначе лампа замирает на текущем уровне
   changed();
 }
@@ -288,12 +290,15 @@ void Engine::onConnected(LocalTime now) {
   pushedH_ = pushedM_ = -2;
   out(wul::setDisplayBrightness(settings.displayBrightness));
   out(wul::getProperty(0x00));
+  out(wul::getProperty(0x4C));                                          // горит ли лампа — до решения о рассвете
+  lightWaitUntil_ = now + 5;
   pushNextAlarm(now, true);
   changed();
 }
 
 void Engine::onClockValue(uint8_t prop, const std::vector<uint8_t>& v) {
   if (prop == 0x4C && v.size() >= 4) {
+    lightWaitUntil_ = 0;
     clockLightMode = v[1]; clockLightLevel = v[3];
     lightOn = v[1] != 0 && v[3] != 0;                                   // 00 выкл, 01 горит, 13 звонит; 01 с уровнем 0 — погашена (4C 00 00)
     if (v[3] >= 1 && v[3] <= 20) lightLevel = v[3];
@@ -379,7 +384,7 @@ void Engine::onButton(uint8_t code, uint8_t level, LocalTime now, uint32_t ms) {
       padSound = true;
       if (alarm) stopAlarm(now);
       else if (mode == Mode::Dusk) {
-        if (dusk.music) { out(wul::audioStop()); if (stopSound) stopSound(); dusk.music = false; }
+        if (duskMusic_) { out(wul::audioStop()); if (stopSound) stopSound(); duskMusic_ = false; }
       } else setSound(!soundOn);
       break;
     case 0x05: case 0x06:
@@ -435,10 +440,10 @@ void Engine::tick(LocalTime now) {
       if (now >= snoozeUntil) { if (const Alarm* a = find(activeAlarmId)) ring(*a, now); else finishAlarm(now, true); }
       return;
     case Mode::Dusk:
-      if (dusk.music && now - lastMusicAt_ >= 1) { lastMusicAt_ = now; out(wul::audioPlay()); }  // держим звук, как приложение
+      if (duskMusic_ && now - lastMusicAt_ >= 1) { lastMusicAt_ = now; out(wul::audioPlay()); }  // держим звук, как приложение
       if (now >= duskEnd) {
-        if (dusk.music) { out(wul::audioStop()); if (stopSound) stopSound(); }
-        mode = Mode::Idle; duskEnd = 0;
+        if (duskMusic_) { out(wul::audioStop()); if (stopSound) stopSound(); }
+        mode = Mode::Idle; duskEnd = 0; duskMusic_ = false;
         changed();
       }
       break;
@@ -453,11 +458,54 @@ void Engine::tick(LocalTime now) {
       else markDone(a->id, n.when);
       return;
     }
-    if (a && a->light && !(mode == Mode::Sunrise && activeOcc == n.when) &&
+    // Сразу после связи — сначала узнать, горит ли лампа: иначе кривая часов уронит горящую до минимума
+    if (a && a->light && !(mode == Mode::Sunrise && activeOcc == n.when) && !(lightWaitUntil_ && now < lightWaitUntil_) &&
         now + a->sunriseMin * 60u >= n.when)
       startSunrise(*a, n.when, now);
   }
   pushNextAlarm(now, false);
+}
+
+// ---------- снимок для перезагрузки ----------
+Engine::Snapshot Engine::snapshot() const {
+  Snapshot s;
+  s.mode = static_cast<uint8_t>(mode); s.alarmId = activeAlarmId; s.snoozes = snoozes_; s.duskMusic = duskMusic_;
+  s.occ = activeOcc; s.duskEnd = duskEnd; s.ringStart = ringStart; s.snoozeUntil = snoozeUntil;
+  s.doneId = lastDoneId_; s.doneOcc = lastDoneOcc_;
+  return s;
+}
+
+bool Engine::restore(const Snapshot& s, LocalTime now) {
+  if (mode != Mode::Idle || !now) return false;
+  bool ok = false;
+  // будильник, только что отработанный, не должен зазвонить снова (next() смотрит на минуту назад)
+  if (s.doneId && find(s.doneId) && s.doneOcc <= now && now - s.doneOcc < 3600) { markDone(s.doneId, s.doneOcc); ok = true; }
+  const Alarm* a = find(s.alarmId);
+  switch (static_cast<Mode>(s.mode)) {
+    case Mode::Dusk:                                                    // кривая в часах идёт — только вспомнить о ней
+      if (s.duskEnd <= now || s.duskEnd > now + 61 * 60u) break;
+      mode = Mode::Dusk; duskEnd = s.duskEnd; lastMusicAt_ = now;
+      duskMusic_ = s.duskMusic && !externalAudio;
+      if (duskMusic_ && playSound) playSound(dusk.musicIdx, dusk.volume);   // мелодия оборвалась вместе с перезагрузкой
+      ok = true;
+      break;
+    case Mode::Sunrise:                                                 // к звонку tick сам перейдёт в ring()
+      if (!a || s.occ <= now || s.occ > now + 41 * 60u) break;
+      mode = Mode::Sunrise; activeAlarmId = s.alarmId; activeOcc = s.occ;
+      ok = true;
+      break;
+    case Mode::Ringing: case Mode::Snoozed:                             // звонок: доиграть через «снуз до сейчас»
+      if (!a || s.occ > now || now - s.occ > 3 * 3600u) break;
+      mode = Mode::Snoozed; activeAlarmId = s.alarmId; activeOcc = s.occ; snoozes_ = s.snoozes;
+      ringStart = s.ringStart;
+      snoozeUntil = (static_cast<Mode>(s.mode) == Mode::Snoozed && s.snoozeUntil > now && s.snoozeUntil - now <= 3600)
+                        ? s.snoozeUntil : now;
+      ok = true;
+      break;
+    default: break;
+  }
+  if (ok) changed();
+  return ok;
 }
 
 }  // namespace core

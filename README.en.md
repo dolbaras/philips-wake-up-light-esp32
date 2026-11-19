@@ -103,7 +103,11 @@ The UI is in Russian and English.
 ## Bluetooth speaker
 - Turn on: **Sound ×3** on the clock, or in the app. The module restarts into speaker mode: Wi-Fi is off,
   and `WakeUpLight-XXXX` shows up in the phone’s Bluetooth list.
+- **A new phone needs confirmation at the clock.** A PIN can't be set: the ESP32 Bluetooth stack (IDF 4.4) always
+  pairs with Secure Simple Pairing. So the phone shows a 6-digit code and the display shows its last 4 digits; press
+  Snooze within 30 s, otherwise pairing is refused. Phones paired before connect by themselves. Can be turned off in settings.
 - Phone volume = clock volume; + / − on the clock change it on the phone too.
+- “Gain” in settings (10–100 %, 50 % by default) — the module’s signal level for melodies and the speaker.
 - Back to Wi-Fi: Sound ×3 again, the button in the app, or automatically after 10 min without a phone.
 - A ringing alarm pauses the phone’s music.
 

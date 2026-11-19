@@ -67,6 +67,19 @@ class Engine {
 
   void tick(LocalTime now);                                 // ~раз в секунду
 
+  // Режим колонки: звук — с телефона. Закат тогда без своей мелодии и не трогает громкость часов.
+  bool externalAudio = false;
+
+  // Рассвет/закат/звонок должны пережить программную перезагрузку модуля (переход Wi-Fi ↔ колонка, сбой):
+  // кривая в часах идёт дальше, а модуль, забыв о ней, пускал светомузыку и второй закат поверх первого —
+  // лампа мигала и дёргалась, в журнале сна по два «засыпания» за ночь (2026-11-19). Снимок хранит main в RTC.
+  struct Snapshot {
+    uint8_t mode = 0, alarmId = 0, snoozes = 0, duskMusic = 0, doneId = 0;
+    LocalTime occ = 0, duskEnd = 0, ringStart = 0, snoozeUntil = 0, doneOcc = 0;
+  };
+  Snapshot snapshot() const;
+  bool restore(const Snapshot& s, LocalTime now);           // false — снимок устарел, ничего не тронуто
+
   // --- состояние для интерфейса ---
   Mode     mode = Mode::Idle;
   uint8_t  activeAlarmId = 0;            // будильник рассвета/звонка
@@ -104,6 +117,10 @@ class Engine {
   // Своя рампа яркости через 4C (кривая часов при горящей лампе сначала роняет её до минимума)
   uint8_t snoozes_ = 0;                  // снузы текущего будильника, если записи сна ещё нет
   LocalTime autoOffAt_ = 0;              // погасить свет после будильника (settings.lightOffAfterAlarm)
+  bool duskMusic_ = false;               // музыка текущего заката (кнопка «Звук» глушит её, не трогая настройку)
+  LocalTime lightWaitUntil_ = 0;         // после связи ждём ответ 4C: горит ли лампа — от этого зависит рассвет
+  uint8_t lastDoneId_ = 0;               // последнее обработанное срабатывание — в снимок
+  LocalTime lastDoneOcc_ = 0;
   struct Ramp { bool on = false; uint8_t from = 1, to = 1, last = 0; LocalTime start = 0, end = 0; } ramp_;
   void startRamp(uint8_t to, LocalTime now, LocalTime end);
   void tickRamp(LocalTime now);

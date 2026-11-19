@@ -412,6 +412,9 @@ nav.tabs .badge{position:absolute;top:8px;right:calc(50% - 18px);width:8px;heigh
       <div class="field"><div class="lab"><span class="ttl"><span class="pill"><svg class="icon sm"><use href="#i-vol-hi"/></svg></span>Громкость</span><span class="val num" id="volV"></span></div>
         <div class="rng"><span class="bub" id="volB"></span><input type="range" id="vol" min="0" max="20" aria-label="Громкость">
           <div class="ends"><svg class="icon"><use href="#i-vol-lo"/></svg><svg class="icon"><use href="#i-vol-hi"/></svg></div></div></div>
+      <div class="field"><div class="lab"><span class="ttl"><span class="pill"><svg class="icon sm"><use href="#i-vol-lo"/></svg></span>Усиление</span><span class="val num" id="gainV"></span></div>
+        <div class="rng"><span class="bub" id="gainB"></span><input type="range" id="gain" min="10" max="100" step="5" aria-label="Усиление"></div>
+        <p class="hint">Уровень сигнала модуля — мелодии и Bluetooth-колонка. 100 % — громко, как было до ноября 2026; 50 % — вдвое тише.</p></div>
     </div>
 
     <h2>Кнопки часов</h2>
@@ -450,6 +453,8 @@ nav.tabs .badge{position:absolute;top:8px;right:calc(50% - 18px);width:8px;heigh
         <p class="hint">Снуз 10 раз за 6 секунд (не во время будильника) — табло мигнёт 3 раза, и модуль вернётся к заводским настройкам.</p></div>
       <div class="field"><div class="lab"><span>Индикатор на плате</span><button class="switch" role="switch" id="boardLed" aria-label="Индикатор на плате"></button></div>
         <p class="hint">Синий светодиод на плате модуля мигает, показывая связь. Выключен — не светит совсем: корпус часов прозрачный.</p></div>
+      <div class="field"><div class="lab"><span>Подтверждать новые телефоны</span><button class="switch" role="switch" id="btConfirm" aria-label="Подтверждать новые телефоны"></button></div>
+        <p class="hint">Bluetooth-колонка: новый телефон подключится, только если за 30 секунд нажать «Снуз» на часах. На табло — последние 4 цифры кода с экрана телефона. Уже подключавшиеся телефоны — без вопросов.</p></div>
     </div>
 
     <h2>Табло</h2>
@@ -645,7 +650,9 @@ const EN = {
   'После «Свет» — яркость лампы, после «Звук» — громкость.':'After “Light” — lamp brightness, after “Sound” — volume.',
   'Включает и выключает мелодию. Во время звонка — выключает будильник.':'Turns the melody on and off. While ringing it turns the alarm off.',
   'Во время звонка — повтор через заданное время.':'While ringing — snooze for the set time.',
-  'Сброс кнопками':'Reset with buttons', 'Индикатор на плате':'Board indicator',
+  'Сброс кнопками':'Reset with buttons', 'Индикатор на плате':'Board indicator', 'Усиление':'Gain', 'Подтверждать новые телефоны':'Confirm new phones',
+  'Уровень сигнала модуля — мелодии и Bluetooth-колонка. 100 % — громко, как было до ноября 2026; 50 % — вдвое тише.':'The module’s signal level — melodies and the Bluetooth speaker. 100% is loud, as before November 2026; 50% is half as loud.',
+  'Bluetooth-колонка: новый телефон подключится, только если за 30 секунд нажать «Снуз» на часах. На табло — последние 4 цифры кода с экрана телефона. Уже подключавшиеся телефоны — без вопросов.':'Bluetooth speaker: a new phone can pair only if you press Snooze on the clock within 30 seconds. The display shows the last 4 digits of the code on the phone’s screen. Phones paired before connect without asking.',
   'Синий светодиод на плате модуля мигает, показывая связь. Выключен — не светит совсем: корпус часов прозрачный.':
     'The blue LED on the module board blinks to show the link. Off — it stays dark: the clock case is see-through.',
   'Снуз 10 раз за 6 секунд (не во время будильника) — табло мигнёт 3 раза, и модуль вернётся к заводским настройкам.':
@@ -959,6 +966,8 @@ function render() {
   $('dispV').textContent = S.settings.displayBrightness;
   setRange($('vol'), S.volume);
   $('volV').textContent = S.volume;
+  setRange($('gain'), S.settings.outputGain ?? 50);
+  $('gainV').textContent = (S.settings.outputGain ?? 50) + ' %';
   setSwitch($('track'), S.settings.trackBedtime);
   setSwitch($('morning'), S.settings.morningQuestion);
   document.querySelectorAll('#autoOff button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === (S.settings.lightOffAfterAlarm || 0)));
@@ -981,6 +990,7 @@ function render() {
   soundList($('btnSounds'), S.settings.soundIdx ?? 3, i => { if (i !== null) act('/api/settings', { soundIdx: i }); else render(); }, () => S.volume || 8);
   setSwitch($('resetCombo'), S.settings.resetCombo !== false);
   setSwitch($('boardLed'), !!S.settings.boardLed);
+  setSwitch($('btConfirm'), S.settings.btConfirm !== false);
   const btns = S.buttons || [];
   if (btns.length) {
     const b = btns[btns.length - 1];
@@ -1138,7 +1148,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && editing) c
 })();
 
 // ---------- ползунки ----------
-rng($('lampLvl')); rng($('duskMin'), v => t('{0} мин', v)); rng($('duskVol')); rng($('disp')); rng($('vol')); rng($('eInt')); rng($('eVol')); rng($('eSnz'), v => t('{0} мин', v));
+rng($('lampLvl')); rng($('duskMin'), v => t('{0} мин', v)); rng($('duskVol')); rng($('disp')); rng($('vol')); rng($('gain'), v => v + ' %'); rng($('eInt')); rng($('eVol')); rng($('eSnz'), v => t('{0} мин', v));
 
 // ---------- закат ----------
 $('duskMin').addEventListener('input', e => { $('duskMinV').textContent = t('{0} мин', e.target.value); });
@@ -1159,6 +1169,8 @@ const sendDisp = debounce(v => act('/api/brightness', { v }), 200);
 const sendVol = debounce(v => act('/api/volume', { v }), 200);
 $('disp').addEventListener('input', e => { $('dispV').textContent = e.target.value; sendDisp(+e.target.value); });
 $('vol').addEventListener('input', e => { $('volV').textContent = e.target.value; sendVol(+e.target.value); });
+const sendGain = debounce(v => act('/api/settings', { outputGain: v }), 300);
+$('gain').addEventListener('input', e => { $('gainV').textContent = e.target.value + ' %'; sendGain(+e.target.value); });
 let dispSec = 60;
 const dispSecUpd = () => document.querySelectorAll('#dispSec button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === dispSec));
 dispSecUpd();
@@ -1192,6 +1204,7 @@ $('btnSndOpen').onclick = () => $('btnSounds').classList.toggle('hidden');
 $('soundOn').onclick = () => act('/api/sound', { on: !(S.clock && S.clock.soundOn) });
 $('resetCombo').onclick = () => act('/api/settings', { resetCombo: !(S.settings.resetCombo !== false) });
 $('boardLed').onclick = () => act('/api/settings', { boardLed: !S.settings.boardLed });
+$('btConfirm').onclick = () => act('/api/settings', { btConfirm: S.settings.btConfirm === false });
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (b) setLang(b.dataset.v, true); };
 $('tzSel').onchange = e => { const z = ZONES.find(x => x[0] === e.target.value); if (z) act('/api/settings', { tz: z[3], region: z[0] }); };
 $('linkSeg').onclick = async e => {

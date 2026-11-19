@@ -147,6 +147,12 @@ private fun SettingsMain(s: WulState, vm: MainViewModel, theme: ThemePref, onCha
           startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh) { vm.brightness(it) }
         SliderRow(tr("Громкость", "Volume"), s.volume, 0..20,
           startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp) { vm.volume(it) }
+        SliderRow(tr("Усиление", "Gain"), s.settings.outputGain, 10..100, format = { "$it %" }, step = 5,
+          startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp) {
+          vm.settings(JSONObject().put("outputGain", it))
+        }
+        Muted(tr("Уровень сигнала модуля — мелодии и колонка. 100 % — громко, как было раньше; 50 % — вдвое тише.",
+          "The module's signal level — melodies and the speaker. 100% is loud, as before; 50% is half as loud."), size = 13)
       }
     }
     item { SectionTitle(tr("Модуль", "Module")) }
@@ -277,6 +283,12 @@ private fun SpeakerPage(s: WulState, vm: MainViewModel, onBack: () -> Unit) {
           "The module restarts without Wi-Fi (the speaker and Wi-Fi together don't fit in memory). Once the phone connects to the clock " +
           "over Bluetooth, the app opens the speaker screen — Wi-Fi is switched back from there. Alarms keep working."), size = 13)
         Spacer(Modifier.height(8.dp))
+        SwitchRow(tr("Подтверждать новые телефоны", "Confirm new phones"), s.settings.btConfirm,
+          tr("новый телефон подключится, только если за 30 с нажать «Снуз» на часах; на табло — последние 4 цифры кода с телефона",
+            "a new phone can pair only if you press Snooze on the clock within 30 s; the display shows the last 4 digits of the phone's code"),
+          c.dawn, Icons.Rounded.Lock) {
+          vm.settings(JSONObject().put("btConfirm", it))
+        }
       }
     }
     item { SectionTitle(tr("Светомузыка", "Light show")) }
@@ -303,7 +315,8 @@ private fun SpeakerPage(s: WulState, vm: MainViewModel, onBack: () -> Unit) {
         Legend(Icons.Rounded.Speaker, tr("Включить", "Turn on"),
           tr("переключателем выше или «Звук» 3 раза подряд на часах", "with the switch above or press Sound 3 times on the clock"))
         Legend(Icons.Rounded.Bluetooth, tr("Подключить телефон", "Pair the phone"),
-          tr("в настройках Bluetooth телефона выберите «$name»", "in the phone's Bluetooth settings pick “$name”"))
+          tr("в настройках Bluetooth телефона выберите «$name», затем нажмите «Снуз» на часах (на табло — конец кода с телефона)",
+            "in the phone's Bluetooth settings pick “$name”, then press Snooze on the clock (the display shows the end of the phone's code)"))
         Legend(Icons.AutoMirrored.Rounded.VolumeUp, tr("Громкость", "Volume"),
           tr("кнопками телефона или +/− на часах — они связаны", "with the phone buttons or +/− on the clock — they are linked"))
         Legend(Icons.Rounded.Wifi, tr("Вернуть Wi-Fi", "Back to Wi-Fi"),

@@ -89,6 +89,7 @@ static Response state(const Request& r) {
   st["lang"] = e.settings.lang; st["tz"] = e.settings.tz; st["region"] = e.settings.region;
   st["resetCombo"] = e.settings.resetCombo; st["soundIdx"] = e.settings.soundIdx;
   st["lightOffAfterAlarm"] = e.settings.lightOffAfterAlarm;
+  st["outputGain"] = e.settings.outputGain; st["btConfirm"] = e.settings.btConfirm;
   if (ctx.boardLedGet) st["boardLed"] = ctx.boardLedGet();
   JsonArray snd = d["sounds"].to<JsonArray>();
   for (int i = 0; i < core::kSoundCount; ++i) snd.add(core::kSoundNames[i]);
@@ -151,6 +152,8 @@ static void applySettings(JsonObjectConst b) {
   s.soundIdx = b["soundIdx"] | s.soundIdx;
   s.lightOffAfterAlarm = std::min(240, static_cast<int>(b["lightOffAfterAlarm"] | s.lightOffAfterAlarm));
   if (s.soundIdx >= core::kSoundCount) s.soundIdx = core::kSoundCount - 1;
+  s.outputGain = static_cast<uint8_t>(std::max(10, std::min(100, static_cast<int>(b["outputGain"] | s.outputGain))));
+  s.btConfirm = b["btConfirm"] | s.btConfirm;
   if (b["lang"].is<const char*>()) {
     std::string l = b["lang"].as<const char*>();
     if (l == "ru" || l == "en") core::setText(s.lang, 3, l);

@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <BluetoothA2DPSink.h>
 #include <esp_bt.h>
+#include <esp_gap_bt_api.h>
 #include "audio.h"
 
 namespace btsink {
@@ -31,6 +32,14 @@ void (*memProbe)() = nullptr;
 static void onData(const uint8_t* d, uint32_t len) { audio::btWrite(d, len); }   // задача Bluetooth
 static void onRate(uint16_t hz) { audio::btRate(hz); }
 static void onVolume(int v) { vol_ = v; volFresh_ = true; }
+static esp_bd_addr_t pairAddr_ = {0};
+static volatile uint32_t pairCode_ = 0;
+static volatile bool pairFresh_ = false;
+static void onPin(int code) {                    // задача Bluetooth: телефон просит сопряжение
+  memcpy(pairAddr_, *sink_->get_current_peer_address(), ESP_BD_ADDR_LEN);   // адрес библиотека записала перед вызовом
+  pairCode_ = static_cast<uint32_t>(code); pairFresh_ = true;
+  Serial.printf("[bt] запрос сопряжения, код %06u\n", (unsigned)code);
+}
 static char title_[64] = "", artist_[48] = "";
 static portMUX_TYPE mdMux_ = portMUX_INITIALIZER_UNLOCKED;
 static void onMeta(uint8_t id, const uint8_t* text) {   // задача приложения A2DP
@@ -65,6 +74,8 @@ void begin(const char* name) {
     sink_->set_on_connection_state_changed(onConn);
     sink_->set_on_audio_state_changed(onAudio);
     sink_->set_auto_reconnect(true);
+    sink_->activate_pin_code(true);                // ввод-вывод «экран + да/нет»: новый телефон ждёт нашего ответа
+    sink_->set_on_pin_code_request(onPin);
   }
   // Только классический Bluetooth: память контроллера под BLE отдаём в кучу (иначе Bluedroid не хватает
   // памяти рядом с Wi-Fi — паника в l2c_init, 2026-11-02). Библиотека увидит контроллер уже включённым.
@@ -101,6 +112,18 @@ void reportVolume(int v) {
   if (!connected()) return;
   vol_ = v;
   sink_->set_volume(static_cast<uint8_t>(v < 0 ? 0 : v > 127 ? 127 : v));
+}
+
+bool takePairRequest(uint32_t& code) {
+  if (!pairFresh_) return false;
+  pairFresh_ = false; code = pairCode_;
+  return true;
+}
+
+void pairReply(bool accept) {
+  if (!on_) return;
+  esp_err_t e = esp_bt_gap_ssp_confirm_reply(pairAddr_, accept);
+  Serial.printf("[bt] сопряжение: %s (%d)\n", accept ? "разрешено" : "отклонено", (int)e);
 }
 
 void pause() { if (streaming()) sink_->pause(); }

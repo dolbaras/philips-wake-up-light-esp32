@@ -50,6 +50,9 @@ struct Settings {
   bool    resetCombo = true;      // сброс сочетанием: Снуз ×10 за 6 с
   uint8_t lightOffAfterAlarm = 0; // погасить свет через N мин после будильника; 0 — оставить гореть
   uint8_t soundIdx = 3;           // мелодия для кнопки Звук (Ocean)
+  uint8_t outputGain = 50;        // усиление сигнала модуля (мелодии и колонка), % от прежнего полного: 10..100.
+                                  // 50 — вдвое тише, чем было до 2026-11-19 (просьба: «новые 100% = 50% прежних»)
+  bool    btConfirm = true;       // новый телефон в колонку — только после нажатия «Снуз» на часах
   char    lang[3] = "ru";         // язык интерфейса: ru | en
   char    tz[kTzLen] = "EET-2EEST,M3.5.0/3,M10.5.0/4";   // POSIX TZ
   char    region[kRegionLen] = "Europe/Kyiv";            // подпись региона (IANA)
