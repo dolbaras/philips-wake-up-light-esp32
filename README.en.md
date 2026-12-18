@@ -54,7 +54,8 @@ pio run -e esp32dev -t upload        # first time — over USB (clock unplugged!
 
 After that — over Wi-Fi only, the clock can be closed:
 ```bash
-pio run -e ota -t upload                              # wul.local, OTA password: wakeuplight
+export WUL_OTA_PASS=...                               # OTA password: panel “Access & backup” (fresh module: wakeuplight)
+pio run -e ota -t upload                              # wul.local
 pio run -e ota -t upload --upload-port 192.168.1.50   # if wul.local is not found
 ```
 New firmware is “on trial” for the first 45 s: if it crashes or can’t bring up the network, the bootloader rolls

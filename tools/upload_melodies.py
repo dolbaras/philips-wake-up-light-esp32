@@ -9,11 +9,12 @@ FOLDER must contain mp3 files named after the sound slots (see README). Missing 
 import json, os, sys, time, urllib.request, uuid
 
 HOST = "http://" + os.environ.get("WUL_HOST", "wul.local")
+AUTH = {"Authorization": "Bearer " + os.environ["WUL_TOKEN"]} if os.environ.get("WUL_TOKEN") else {}   # токен: панель → «Доступ и копия»
 NAMES = ["chuckoo", "forest_day", "cow_in_alpes", "sea_with_seagulls", "sati", "rooster_and_chickens", "yoga", "buddha2"]
 
 
 def post_json(path, body, timeout=20):
-    req = urllib.request.Request(HOST + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(HOST + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **AUTH})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or b"{}")
 
@@ -24,7 +25,7 @@ def upload(name, path):
     body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{name}.mp3\"\r\n"
             f"Content-Type: audio/mpeg\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
     req = urllib.request.Request(f"{HOST}/api/upload?name={name}", data=body,
-                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}", **AUTH})
     with urllib.request.urlopen(req, timeout=600) as r:
         return r.read().decode()
 

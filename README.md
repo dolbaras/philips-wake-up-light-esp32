@@ -54,7 +54,8 @@ pio run -e esp32dev -t upload        # первый раз — по USB (вил�
 
 Дальше — только по Wi-Fi, часы можно собрать:
 ```bash
-pio run -e ota -t upload                              # wul.local, пароль OTA — wakeuplight
+export WUL_OTA_PASS=...                               # пароль OTA: панель «Доступ и копия» (у свежего модуля — wakeuplight)
+pio run -e ota -t upload                              # wul.local
 pio run -e ota -t upload --upload-port 192.168.1.50   # если wul.local не находится
 ```
 Новая прошивка первые 45 с «на проверке»: если она упадёт или не поднимет сеть, загрузчик сам вернёт прошлую.

@@ -15,6 +15,8 @@ struct Request {
   std::string path;            // "/api/state" (без query)
   std::string rev;             // значение ?rev= (пусто — нет)
   std::string body;            // JSON для POST
+  std::string token;           // токен из заголовка Authorization: Bearer … / X-WUL-Token
+  bool trusted = false;        // Bluetooth-канал (SPP/BLE): телефон уже привязан — токен не нужен
 };
 
 struct Response {
@@ -45,9 +47,10 @@ struct Context {
   std::function<std::vector<WifiNet>()> scan;
   // сохранить сеть/связь и перезагрузиться; pass == nullptr — оставить прежний
   std::function<void(const std::string& ssid, const std::string* pass, const std::string& link, bool setupDone)> saveNetwork;
-  std::function<bool()> restoreBackup;                        // вернуть копию данных, снятую перед последним сбросом
+  std::function<bool(int slot)> restoreBackup;                        // вернуть копию данных, снятую перед последним сбросом
   std::function<void()> factoryReset;                         // стереть всё и перезагрузиться
   std::function<void(core::LocalTime)> setTime;               // время от телефона/браузера
+  std::function<void()> securityChanged;                      // токен/пароль OTA изменились — применить пароль OTA
   std::function<void()> settingsChanged;                      // применить tz и т.п.
   // Табло: надпись из 4 знаков (ошибка — непустая строка), эквалайзер, вернуть часы, сырые значения
   std::function<std::string(const std::string& text, int sec)> displayText;

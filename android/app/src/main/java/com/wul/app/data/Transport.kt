@@ -14,7 +14,7 @@ interface Transport {
 }
 
 /** Wi-Fi: обычный HTTP к модулю в домашней сети. */
-class HttpTransport(val host: String) : Transport {
+class HttpTransport(val host: String, private val token: () -> String = { "" }) : Transport {
   override val label get() = host
 
   override suspend fun request(method: String, path: String, body: JSONObject?): Pair<Int, String> = withContext(Dispatchers.IO) {
@@ -22,6 +22,7 @@ class HttpTransport(val host: String) : Transport {
     try {
       c.connectTimeout = TIMEOUT
       c.readTimeout = if (path.startsWith("/api/wifi/scan")) 12_000 else TIMEOUT
+      token().takeIf { it.isNotBlank() }?.let { c.setRequestProperty("Authorization", "Bearer $it") }
       if (method == "POST") {
         c.requestMethod = "POST"
         c.doOutput = true

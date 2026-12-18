@@ -107,6 +107,7 @@ fun App(vm: MainViewModel) {
     toast?.let { msg -> vm.toastShown(); snack.currentSnackbarData?.dismiss(); scope.launch { snack.showSnackbar(msg) } }
   }
 
+  AccessDialogs(vm, c.surface, c.text, c.muted, c.dusk)
   Box(Modifier.fillMaxSize().background(c.bg)) {
     Scaffold(
       containerColor = c.bg,

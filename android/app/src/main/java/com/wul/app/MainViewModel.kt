@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.wul.app.data.Alarm
 import com.wul.app.data.Api
 import com.wul.app.data.ApiException
+import com.wul.app.data.AuthException
 import com.wul.app.data.BleDevice
 import com.wul.app.data.BleTransport
 import com.wul.app.data.Discovery
@@ -47,6 +48,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   private val _host = MutableStateFlow(prefs.getString("host", null))
   val host: StateFlow<String?> = _host.asStateFlow()
+
+  /** Токен доступа к модулю (панель «Доступ и копия» / экран «Доступ»). Нужен для админ-команд и, если включено, для всего. */
+  private val _token = MutableStateFlow(prefs.getString("token", "") ?: "")
+  val token: StateFlow<String> = _token.asStateFlow()
+  /** true — модуль ответил 401: показать окно ввода токена. */
+  private val _needToken = MutableStateFlow(false)
+  val needToken: StateFlow<Boolean> = _needToken.asStateFlow()
+  private var tokenAsked = false
+  /** Токен и пароль OTA для показа пользователю (после выдачи/показа/смены). */
+  private val _secrets = MutableStateFlow<Secrets?>(null)
+  val secrets: StateFlow<Secrets?> = _secrets.asStateFlow()
+  data class Secrets(val token: String, val ota: String, val auth: Boolean)
+
+  fun setToken(v: String) {
+    val t = v.trim()
+    prefs.edit().putString("token", t).apply()
+    _token.value = t
+    tokenAsked = false
+    _needToken.value = false
+    poll1()
+  }
+  fun dismissTokenAsk() { _needToken.value = false }
+  fun closeSecrets() { _secrets.value = null }
+  private fun askToken() {
+    if (!tokenAsked) { tokenAsked = true; _needToken.value = true }
+  }
+  private fun poll1() { viewModelScope.launch { poll(force = true) } }
 
   private val _bleDevice = MutableStateFlow(prefs.getString("bleAddr", null)?.let { BleDevice(prefs.getString("bleName", it)!!, it, 0) })
   val bleDevice: StateFlow<BleDevice?> = _bleDevice.asStateFlow()
@@ -122,10 +150,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun rebuildTransport() {
     generation++
+    tokenAsked = false
     api?.transport?.close()
     _viaSpeaker.value = false
     api = when (_link.value) {
-      Link.Wifi -> _host.value?.let { Api(HttpTransport(it)) }
+      Link.Wifi -> _host.value?.let { Api(HttpTransport(it) { _token.value }) }
       Link.Ble -> _bleDevice.value?.let { Api(BleTransport(getApplication(), it.address, it.name)) }
     }
     _state.value = null
@@ -164,7 +193,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  private suspend fun probe(h: String): String? = runCatching { Api(HttpTransport(h)).state(); h }.getOrNull()
+  /** Модуль по адресу: /api/hello открыт без токена; у старых прошивок его нет — тогда пробуем /api/state (401 тоже «модуль здесь»). */
+  private suspend fun probe(h: String): String? = runCatching {
+    val a = Api(HttpTransport(h) { _token.value })
+    if (a.hello() == null) try { a.state() } catch (_: AuthException) { }
+    h
+  }.getOrNull()
 
   private var bleJob: Job? = null
   fun scanBle() {
@@ -212,6 +246,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
       }
       _online.value = true
       failures = 0
+    } catch (e: AuthException) {
+      _online.value = true; failures = 0     // модуль на связи, просто просит токен
+      askToken()
     } catch (e: Exception) {
       // Отменили сам опрос (смена канала) — выходим. Таймаут транспорта (withTimeout в SPP/BLE — тоже
       // CancellationException) — обычный сбой связи, опрос продолжается.
@@ -261,6 +298,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   private fun useSpeaker(t: SppTransport, s: WulState) {
     generation++
+    tokenAsked = false
     pollJob?.cancel()
     api?.transport?.close()
     api = Api(t)
@@ -316,6 +354,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ok?.let(::say)
         then?.invoke()
         poll(force = true)
+      } catch (e: AuthException) {
+        tokenAsked = false; askToken()
+        say(t("Нужен токен доступа", "Access token required"))
       } catch (e: Exception) {
         say(e.message?.takeIf { e is ApiException } ?: t("Нет связи с часами", "No connection to the clock"))
       }
@@ -392,6 +433,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   fun factoryReset() = act("/api/reset", JSONObject().put("confirm", true),
     t("Сброс выполнен. Модуль поднимет точку WakeUpLight для настройки.", "Reset done. The module will start the WakeUpLight setup hotspot."))
+
+  // ---------- доступ: токен и пароль OTA ----------
+  private fun secretsFrom(o: JSONObject) {
+    val tk = o.optString("token"); val ota = o.optString("ota")
+    if (tk.isNotBlank()) { prefs.edit().putString("token", tk).apply(); _token.value = tk }
+    _secrets.value = Secrets(tk, ota, o.optBoolean("auth"))
+  }
+
+  /** Первый раз: модуль выдаёт токен и пароль OTA (один раз), [enableAuth] — сразу требовать токен для всего. */
+  fun claimAccess(enableAuth: Boolean) = viewModelScope.launch {
+    val a = api ?: return@launch
+    try { secretsFrom(a.postJson("/api/security/claim", JSONObject().put("enableAuth", enableAuth))); poll(force = true) }
+    catch (e: AuthException) { tokenAsked = false; askToken() }
+    catch (e: Exception) { say(e.message?.takeIf { e is ApiException } ?: t("Нет связи с часами", "No connection to the clock")) }
+  }
+
+  /** Показать/изменить: [auth] — требовать токен для всего; [regenerate] — "token" | "ota" | "both". */
+  fun accessAction(auth: Boolean? = null, regenerate: String? = null) = viewModelScope.launch {
+    val a = api ?: return@launch
+    try {
+      val b = JSONObject()
+      auth?.let { b.put("auth", it) }
+      regenerate?.let { b.put("regenerate", it) }
+      secretsFrom(a.postJson("/api/security", b))
+      poll(force = true)
+    }
+    catch (e: AuthException) { tokenAsked = false; askToken(); say(t("Нужен токен доступа", "Access token required")) }
+    catch (e: Exception) { say(e.message?.takeIf { e is ApiException } ?: t("Нет связи с часами", "No connection to the clock")) }
+  }
 
   override fun onCleared() { api?.transport?.close() }
 }

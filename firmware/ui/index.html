@@ -450,7 +450,7 @@ nav.tabs .badge{position:absolute;top:8px;right:calc(50% - 18px);width:8px;heigh
           <span class="k">Снуз</span><p>Во время звонка — повтор через заданное время.</p>
         </div></div>
       <div class="field"><div class="lab"><span>Сброс кнопками</span><button class="switch" role="switch" id="resetCombo" aria-label="Сброс кнопками"></button></div>
-        <p class="hint">Снуз 10 раз за 6 секунд (не во время будильника) — табло мигнёт 3 раза, и модуль вернётся к заводским настройкам.</p></div>
+        <p class="hint">Снуз 10 раз за 6 секунд (не во время будильника) — табло мигнёт 3 раза, и модуль сбросит сеть и доступ (расписание и настройки останутся).</p></div>
       <div class="field"><div class="lab"><span>Индикатор на плате</span><button class="switch" role="switch" id="boardLed" aria-label="Индикатор на плате"></button></div>
         <p class="hint">Синий светодиод на плате модуля мигает, показывая связь. Выключен — не светит совсем: корпус часов прозрачный.</p></div>
       <div class="field"><div class="lab"><span>Подтверждать новые телефоны</span><button class="switch" role="switch" id="btConfirm" aria-label="Подтверждать новые телефоны"></button></div>
@@ -480,6 +480,17 @@ nav.tabs .badge{position:absolute;top:8px;right:calc(50% - 18px);width:8px;heigh
         <div class="seg" id="autoOff" role="group" aria-label="Свет после будильника">
           <button data-v="0">Оставить</button><button data-v="5">5</button><button data-v="15">15</button><button data-v="30">30</button><button data-v="60">60 мин</button></div>
         <p class="hint">Через сколько погасить лампу после выключения будильника. Если сами тронете свет — не погасит.</p></div>
+    </div>
+
+    <h2>Доступ и копия</h2>
+    <div class="card">
+      <div class="field"><div class="lab"><span>Требовать токен</span><button class="switch" role="switch" id="authOn" aria-label="Требовать токен"></button></div>
+        <p class="hint">Включено — панель, приложение и скрипты в сети работают только с токеном. Bluetooth-связь с приложением токена не требует. Потеряли токен — «Снуз» 10 раз: сброс сети и доступа, расписание остаётся.</p></div>
+      <div class="field"><button class="btn block" id="secShow">Показать токен и пароль OTA</button></div>
+      <div class="field"><button class="btn block" id="secTok">Выпустить новый токен</button><button class="btn block" id="secOta" style="margin-top:8px">Выпустить новый пароль OTA</button></div>
+      <div class="field"><button class="btn block" id="bkDown">Скачать копию (будильники, закат, настройки)</button>
+        <button class="btn block" id="bkUp" style="margin-top:8px">Загрузить копию из файла</button><input type="file" id="bkFile" accept="application/json,.json" hidden>
+        <p class="hint">Копия — обычный файл JSON. Перед полным сбросом модуль сам сохраняет две последние копии у себя.</p></div>
     </div>
 
     <h2>Сеть и связь</h2>
@@ -515,7 +526,7 @@ nav.tabs .badge{position:absolute;top:8px;right:calc(50% - 18px);width:8px;heigh
     <h2>Устройство</h2>
     <div class="card" id="devInfo" data-dyn></div>
     <button class="btn danger block" id="factory" style="margin-top:12px"><svg class="icon"><use href="#i-reset"/></svg>Сброс к заводским настройкам</button>
-    <p class="hint" style="margin:8px 4px 0">Также: Снуз ×10 за 6 с или кнопка BOOT на плате модуля 10 с.</p>
+    <p class="hint" style="margin:8px 4px 0">Снуз ×10 за 6 с или кнопка BOOT 10 с сбрасывают только сеть и доступ (расписание остаётся).</p>
   </section>
 
   <!-- ===== Инфо ===== -->
@@ -650,13 +661,25 @@ const EN = {
   'После «Свет» — яркость лампы, после «Звук» — громкость.':'After “Light” — lamp brightness, after “Sound” — volume.',
   'Включает и выключает мелодию. Во время звонка — выключает будильник.':'Turns the melody on and off. While ringing it turns the alarm off.',
   'Во время звонка — повтор через заданное время.':'While ringing — snooze for the set time.',
-  'Сброс кнопками':'Reset with buttons', 'Индикатор на плате':'Board indicator', 'Усиление':'Gain', 'Подтверждать новые телефоны':'Confirm new phones',
+  'Сброс кнопками':'Reset with buttons', 'Индикатор на плате':'Board indicator',
+  'Доступ и копия':'Access and backup','Требовать токен':'Require token','Показать токен и пароль OTA':'Show token and OTA password','Выпустить новый токен':'Issue a new token',
+  'Выпустить новый пароль OTA':'Issue a new OTA password','Скачать копию (будильники, закат, настройки)':'Download a backup (alarms, dusk, settings)','Загрузить копию из файла':'Load a backup from file',
+  'Включено — панель, приложение и скрипты в сети работают только с токеном. Bluetooth-связь с приложением токена не требует. Потеряли токен — «Снуз» 10 раз: сброс сети и доступа, расписание остаётся.':'On — the panel, app and scripts on the network work only with the token. The Bluetooth link to the app needs no token. Lost the token — press Snooze 10 times: network and access reset, the schedule stays.',
+  'Копия — обычный файл JSON. Перед полным сбросом модуль сам сохраняет две последние копии у себя.':'A backup is a plain JSON file. Before a full reset the module keeps the last two copies itself.',
+  'Токен доступа ещё не присвоен. Присвоить его сейчас и включить защиту?':'The access token is not claimed yet. Claim it now and turn protection on?',
+  'Запишите токен и пароль OTA (обновление по Wi-Fi). Они больше не покажутся без токена. Токен:':'Write down the token and OTA password (Wi-Fi updates). They will not be shown again without the token. Token:',
+  'Нужен токен доступа. Введите его (он есть в панели на уже вошедшем устройстве: «Доступ и копия»):':'An access token is needed. Enter it (it is in the panel on a device that is already signed in: “Access and backup”):',
+  'Токен и пароль OTA (обновление по Wi-Fi):':'Token and OTA password (Wi-Fi updates):','Новые данные (запишите):':'New values (write them down):',
+  'Выпустить новый пароль OTA? Старый перестанет подходить.':'Issue a new OTA password? The old one will stop working.',
+  'Выпустить новый токен? Приложение и панель на других устройствах придётся войти заново.':'Issue a new token? The app and panel on other devices will need to sign in again.',
+  'Не файл копии':'Not a backup file','Заменить будильники и настройки данными из файла?':'Replace alarms and settings with the data from the file?','Загружено будильников: {0}':'Alarms loaded: {0}',
+  'На этом устройстве токена нет — после включения придётся ввести его. Продолжить?':'This device has no token — you will have to enter it after turning this on. Continue?', 'Усиление':'Gain', 'Подтверждать новые телефоны':'Confirm new phones',
   'Уровень сигнала модуля — мелодии и Bluetooth-колонка. 100 % — громко, как было до ноября 2026; 50 % — вдвое тише.':'The module’s signal level — melodies and the Bluetooth speaker. 100% is loud, as before November 2026; 50% is half as loud.',
   'Bluetooth-колонка: новый телефон подключится, только если за 30 секунд нажать «Снуз» на часах. На табло — последние 4 цифры кода с экрана телефона. Уже подключавшиеся телефоны — без вопросов.':'Bluetooth speaker: a new phone can pair only if you press Snooze on the clock within 30 seconds. The display shows the last 4 digits of the code on the phone’s screen. Phones paired before connect without asking.',
   'Синий светодиод на плате модуля мигает, показывая связь. Выключен — не светит совсем: корпус часов прозрачный.':
     'The blue LED on the module board blinks to show the link. Off — it stays dark: the clock case is see-through.',
-  'Снуз 10 раз за 6 секунд (не во время будильника) — табло мигнёт 3 раза, и модуль вернётся к заводским настройкам.':
-    'Snooze 10 times within 6 seconds (not during an alarm) — the display blinks 3 times and the module returns to factory settings.',
+  'Снуз 10 раз за 6 секунд (не во время будильника) — табло мигнёт 3 раза, и модуль сбросит сеть и доступ (расписание и настройки останутся).':
+    'Snooze 10 times within 6 seconds (not during an alarm) — the display blinks 3 times and the module resets its network and access (schedule and settings stay).',
   'Сон':'Sleep','Вести статистику сна':'Track sleep','Утренний опрос':'Morning question',
   'В течение 30 минут после подъёма — вопросы о качестве сна.':'For 30 minutes after waking up — questions about your sleep.',
   'Сеть и связь':'Network','Связь с телефоном':'Phone connection',
@@ -666,7 +689,7 @@ const EN = {
     'The module will restart. If the network doesn’t work, it brings the setup hotspot back in 90 seconds.',
   'Язык и регион':'Language & region','Язык':'Language','Часовой пояс':'Time zone','Оформление':'Appearance',
   'Тёмная':'Dark','Светлая':'Light','Как в системе':'System','Устройство':'Device','Сброс к заводским настройкам':'Reset to factory settings',
-  'Также: Снуз ×10 за 6 с или кнопка BOOT на плате модуля 10 с.':'Also: Snooze ×10 within 6 s, or hold BOOT on the module board for 10 s.',
+  'Снуз ×10 за 6 с или кнопка BOOT 10 с сбрасывают только сеть и доступ (расписание остаётся).':'Snooze ×10 within 6 s or holding BOOT for 10 s resets only the network and access (the schedule stays).',
   'Как это работает':'How it works','Рассвет':'Sunrise',
   'За 20–40 минут до будильника лампа начинает светиться тёмно-красным и постепенно разгорается до тёплого жёлтого света выбранной яркости — как восход солнца. В момент будильника включается звук и плавно становится громче.':
     '20–40 minutes before the alarm the lamp starts glowing deep red and gradually brightens to warm yellow light of the chosen intensity — like a sunrise. At alarm time the sound starts and slowly gets louder.',
@@ -824,11 +847,57 @@ function rng(input, fmt) {
 }
 function setRange(input, v) { if (document.activeElement !== input) { input.value = v; input.upd && input.upd(); } }
 
-async function api(path, body) {
+// ---------- доступ: токен ----------
+let TOKEN = ''; try { TOKEN = localStorage.getItem('wul-token') || ''; } catch (e) {}
+function setToken(v) { TOKEN = v || ''; try { localStorage.setItem('wul-token', TOKEN); } catch (e) {} }
+const authHeaders = h => { if (TOKEN) h['Authorization'] = 'Bearer ' + TOKEN; return h; };
+let askingToken = false;
+async function needToken() {          // 401: токена нет или он не подошёл — спросить (или присвоить, если ещё никто не забрал)
+  if (askingToken) return false;
+  askingToken = true;
   try {
-    const r = await fetch(BASE + path, body === undefined ? {} :
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const h = await fetch(BASE + '/api/hello').then(r => r.json()).catch(() => ({}));
+    if (h.claimable) {
+      if (!confirm(t('Токен доступа ещё не присвоен. Присвоить его сейчас и включить защиту?'))) return false;
+      const j = await fetch(BASE + '/api/security/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enableAuth: true }) }).then(r => r.json()).catch(() => null);
+      if (!j || !j.token) return false;
+      setToken(j.token);
+      prompt(t('Запишите токен и пароль OTA (обновление по Wi-Fi). Они больше не покажутся без токена. Токен:'), j.token + '   OTA: ' + j.ota);
+      return true;
+    }
+    const v = prompt(t('Нужен токен доступа. Введите его (он есть в панели на уже вошедшем устройстве: «Доступ и копия»):'));
+    if (!v) return false;
+    setToken(v.trim()); return true;
+  } finally { askingToken = false; }
+}
+async function secShow() { const j = await api('/api/security', {}); if (j) prompt(t('Токен и пароль OTA (обновление по Wi-Fi):'), j.token + '   OTA: ' + j.ota); }
+async function secRegen(what) {
+  if (!confirm(what === 'ota' ? t('Выпустить новый пароль OTA? Старый перестанет подходить.') : t('Выпустить новый токен? Приложение и панель на других устройствах придётся войти заново.'))) return;
+  const j = await api('/api/security', { regenerate: what });
+  if (!j) return;
+  if (what !== 'ota') setToken(j.token);
+  prompt(t('Новые данные (запишите):'), j.token + '   OTA: ' + j.ota);
+}
+async function backupDownload() {
+  const j = await api('/api/backup', {}); if (!j) return;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(j, null, 1)], { type: 'application/json' }));
+  a.download = 'wakeuplight-backup-' + new Date().toISOString().slice(0, 10) + '.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function backupUpload(file) {
+  if (!file) return;
+  let data; try { data = JSON.parse(await file.text()); } catch (e) { toast(t('Не файл копии')); return; }
+  if (!data.alarms && !data.settings) { toast(t('Не файл копии')); return; }
+  if (!confirm(t('Заменить будильники и настройки данными из файла?'))) return;
+  const j = await api('/api/backup', { data, replace: true });
+  if (j) toast(t('Загружено будильников: {0}', j.alarms));
+}
+async function api(path, body, retry) {
+  try {
+    const r = await fetch(BASE + path, body === undefined ? { headers: authHeaders({}) } :
+      { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
     if (r.status === 304) return null;
+    if (r.status === 401 && !retry && await needToken()) return api(path, body, true);
     const j = await r.json();
     if (!r.ok) { toast(j.error || t('Ошибка')); return null; }
     return j;
@@ -989,6 +1058,7 @@ function render() {
   $('btnSndOpen').innerHTML = `<span class="row">${icon('music', 'sm')}${esc(t('Мелодия'))}</span><b>${esc(soundName(S.settings.soundIdx ?? 3))}</b>`;
   soundList($('btnSounds'), S.settings.soundIdx ?? 3, i => { if (i !== null) act('/api/settings', { soundIdx: i }); else render(); }, () => S.volume || 8);
   setSwitch($('resetCombo'), S.settings.resetCombo !== false);
+  setSwitch($('authOn'), !!(S.security && S.security.auth));
   setSwitch($('boardLed'), !!S.settings.boardLed);
   setSwitch($('btConfirm'), S.settings.btConfirm !== false);
   const btns = S.buttons || [];
@@ -1203,6 +1273,10 @@ $('lampLvl').onchange = e => act('/api/light', { on: true, level: +e.target.valu
 $('btnSndOpen').onclick = () => $('btnSounds').classList.toggle('hidden');
 $('soundOn').onclick = () => act('/api/sound', { on: !(S.clock && S.clock.soundOn) });
 $('resetCombo').onclick = () => act('/api/settings', { resetCombo: !(S.settings.resetCombo !== false) });
+$('authOn').onclick = () => { const on = !(S.security && S.security.auth); if (on && !TOKEN && !confirm(t('На этом устройстве токена нет — после включения придётся ввести его. Продолжить?'))) return; act('/api/security', { auth: on }); };
+$('secShow').onclick = secShow; $('secTok').onclick = () => secRegen('token'); $('secOta').onclick = () => secRegen('ota');
+$('bkDown').onclick = backupDownload; $('bkUp').onclick = () => $('bkFile').click();
+$('bkFile').onchange = e => { backupUpload(e.target.files[0]); e.target.value = ''; };
 $('boardLed').onclick = () => act('/api/settings', { boardLed: !S.settings.boardLed });
 $('btConfirm').onclick = () => act('/api/settings', { btConfirm: S.settings.btConfirm === false });
 $('langSeg').onclick = e => { const b = e.target.closest('button'); if (b) setLang(b.dataset.v, true); };

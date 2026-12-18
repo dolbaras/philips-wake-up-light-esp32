@@ -1,3 +1,4 @@
+#include "security.h"
 #include "api.h"
 #include <ArduinoJson.h>
 #ifdef ARDUINO
@@ -60,6 +61,7 @@ static Response state(const Request& r) {
   if (ctx.dock && *ctx.dock()) dev["dock"] = ctx.dock();   // часы ведёт iPhone/iPad из дока — модуль не мешает
   dev["esp"] = "esp32-wul 2.0";
   d["mode"] = core::modeName(e.mode);
+  { JsonObject sc = d["security"].to<JsonObject>(); sc["auth"] = sec::required(); sc["claimable"] = sec::claimable(); }
   d["activeAlarm"] = e.activeAlarmId;
   d["snoozeUntil"] = e.snoozeUntil;
   d["duskEnd"] = e.duskEnd;
@@ -166,7 +168,7 @@ static void applySettings(JsonObjectConst b) {
 }
 
 // POST-команды: имя → обработчик(тело). Время нужно не всем.
-static Response post(const std::string& p, JsonObjectConst b) {
+static Response post(const std::string& p, JsonObjectConst b, bool authed) {
   core::Engine& e = *ctx.engine;
   const bool hasTime = now() != 0;
   auto needTime = [&]() { return fail(503, "время ещё не синхронизировано"); };
@@ -275,6 +277,7 @@ static Response post(const std::string& p, JsonObjectConst b) {
   if (p == "/api/melodies") {   // {} — список | {"format":true,"confirm":true} — очистить каталог
     if (!ctx.melodies) return fail(500, "нет флеш");
     if (b["format"] | false) {
+      if (!authed && !sec::claimable()) return fail(401, "нужен токен");
       if (!(b["confirm"] | false)) return fail(400, "нужно {\"confirm\":true}");
       ctx.melodiesFormat();
     }
@@ -369,9 +372,61 @@ static Response post(const std::string& p, JsonObjectConst b) {
     e.send(f);
     return ok();
   }
+  if (p == "/api/security/claim") {   // {"enableAuth":true} — забрать токен и пароль OTA (один раз; дальше — через /api/security)
+    if (!sec::claimable()) return fail(409, "уже присвоено: токен — в /api/security (нужен токен) или сброс «Снуз ×10»");
+    const std::string tp = sec::claim(b["enableAuth"] | false);
+    if (ctx.securityChanged) ctx.securityChanged();
+    JsonDocument d; d["ok"] = true;
+    const size_t nl = tp.find('\n');
+    d["token"] = tp.substr(0, nl); d["ota"] = tp.substr(nl + 1); d["auth"] = sec::required();
+    return json(d);
+  }
+  if (p == "/api/security") {         // {} — показать | {"auth":true} | {"regenerate":"token"|"ota"|"both"}
+    if (sec::claimable()) return fail(409, "ещё не присвоено: POST /api/security/claim");
+    if (b["auth"].is<bool>()) sec::setRequired(b["auth"].as<bool>());
+    const std::string rg = b["regenerate"] | "";
+    if (!rg.empty()) {
+      if (rg != "token" && rg != "ota" && rg != "both") return fail(400, "regenerate: token | ota | both");
+      sec::regenerate(rg != "ota", rg != "token");
+      if (ctx.securityChanged) ctx.securityChanged();
+    }
+    JsonDocument d; d["ok"] = true; d["auth"] = sec::required(); d["token"] = sec::token(); d["ota"] = sec::otaPass();
+    return json(d);
+  }
+  if (p == "/api/backup") {           // {} — выгрузить | {"data":{…},"replace":true} — загрузить (расписание, закат, настройки, звук)
+    if (b["data"].isNull()) {
+      JsonDocument d; d["v"] = 1;
+      JsonArray al = d["alarms"].to<JsonArray>();
+      for (const auto& a : e.alarms) alarmToJson(a, al.add<JsonObject>());
+      JsonObject du = d["dusk"].to<JsonObject>();
+      du["minutes"] = e.dusk.minutes; du["music"] = e.dusk.music; du["musicIdx"] = e.dusk.musicIdx; du["volume"] = e.dusk.volume;
+      JsonObject st = d["settings"].to<JsonObject>();
+      st["displayBrightness"] = e.settings.displayBrightness; st["trackBedtime"] = e.settings.trackBedtime;
+      st["morningQuestion"] = e.settings.morningQuestion; st["lang"] = e.settings.lang; st["tz"] = e.settings.tz;
+      st["region"] = e.settings.region; st["resetCombo"] = e.settings.resetCombo; st["soundIdx"] = e.settings.soundIdx;
+      st["lightOffAfterAlarm"] = e.settings.lightOffAfterAlarm; st["outputGain"] = e.settings.outputGain; st["btConfirm"] = e.settings.btConfirm;
+      if (ctx.eqGet) { const core::EqParams q = ctx.eqGet(); JsonObject eq = d["eq"].to<JsonObject>();
+        eq["hp"] = q.hp; eq["body"] = q.body; eq["presence"] = q.presence; eq["treble"] = q.treble; }
+      return json(d);
+    }
+    if (!hasTime) return needTime();
+    JsonObjectConst data = b["data"].as<JsonObjectConst>();
+    if (!data["alarms"].is<JsonArrayConst>() && !data["settings"].is<JsonObjectConst>()) return fail(400, "data: alarms/dusk/settings/eq");
+    int n = 0;
+    if (b["replace"] | false) { std::vector<uint8_t> ids; for (const auto& a : e.alarms) ids.push_back(a.id); for (uint8_t id : ids) e.removeAlarm(id, now()); }
+    for (JsonObjectConst a : data["alarms"].as<JsonArrayConst>()) {
+      core::Alarm x = alarmFromJson(a, core::Alarm{}); x.id = 0;
+      if (e.upsertAlarm(x, now())) ++n;
+    }
+    if (data["dusk"].is<JsonObjectConst>()) post("/api/dusk", data["dusk"].as<JsonObjectConst>(), authed);
+    if (data["settings"].is<JsonObjectConst>()) applySettings(data["settings"].as<JsonObjectConst>());
+    if (data["eq"].is<JsonObjectConst>()) post("/api/eq", data["eq"].as<JsonObjectConst>(), authed);
+    JsonDocument d; d["ok"] = true; d["alarms"] = n; return json(d);
+  }
   if (p == "/api/restore") {
     if (!(b["confirm"] | false)) return fail(400, "нужно {\"confirm\":true}");
-    if (!ctx.restoreBackup || !ctx.restoreBackup()) return fail(404, "копии нет");
+    const int slot = std::max(1, std::min(2, static_cast<int>(b["slot"] | 1)));
+    if (!ctx.restoreBackup || !ctx.restoreBackup(slot)) return fail(404, "копии нет");
     return ok();
   }
   if (p == "/api/reset") {
@@ -382,7 +437,28 @@ static Response post(const std::string& p, JsonObjectConst b) {
   return fail(404, "нет такого пути");
 }
 
+// Какие пути требуют токен всегда (опасные: сырые кадры, шина лампы, сброс, копии, пароли, пробы линий)
+static bool adminPath(const Request& r) {
+  static const char* kAdmin[] = {"/api/raw", "/api/lamp", "/api/reset", "/api/restore", "/api/security", "/api/bus", "/api/bus/edges",
+                                 "/api/link/lines", "/api/link/tap", "/api/upload"};
+  for (const char* a : kAdmin) if (r.path == a) return true;
+  return false;
+}
+
 Response handle(const Request& r) {
+  const bool authed = r.trusted || sec::check(r.token);
+  if (!r.trusted && !authed && r.path != "/api/hello" && r.path != "/api/security/claim") {
+    const bool setupMode = ctx.netInfo && ctx.netInfo().setup;      // мастер настройки ещё не пройден: токена у пользователя нет
+    if (adminPath(r) && !sec::claimable()) return fail(401, "нужен токен");
+    if (sec::required() && !setupMode && !sec::claimable()) return fail(401, "нужен токен");
+  }
+  if (r.method == "GET" && r.path == "/api/hello") {   // без токена: чтобы приложение/панель знали, что просить
+    JsonDocument d;
+    d["name"] = ctx.deviceName ? ctx.deviceName() : ""; d["fw"] = ctx.firmware ? ctx.firmware() : "";
+    d["auth"] = sec::required(); d["claimable"] = sec::claimable(); d["api"] = 1;
+    d["setup"] = ctx.netInfo ? ctx.netInfo().setup : false;
+    return json(d);
+  }
   if (r.method == "GET") {
     if (r.path == "/api/state")     return state(r);
     if (r.path == "/api/log")       return log();
@@ -405,7 +481,7 @@ Response handle(const Request& r) {
     JsonDocument b;
     if (!r.body.empty() && deserializeJson(b, r.body)) return fail(400, "плохой JSON");
     if (b.isNull()) b.to<JsonObject>();
-    return post(r.path, b.as<JsonObjectConst>());
+    return post(r.path, b.as<JsonObjectConst>(), authed);
   }
   return fail(405, "метод не поддерживается");
 }
@@ -423,6 +499,7 @@ std::string handleLine(const std::string& req) {
     if (query.rfind("rev=", 0) == 0) r.rev = query.substr(4);
   }
   r.path = p;
+  r.trusted = true;                                   // SPP/BLE: телефон уже привязан к модулю (в колонке — с подтверждением)
   if (!d["b"].isNull()) serializeJson(d["b"], r.body);
   const int id = d["id"] | 0;
   d.clear();

@@ -101,6 +101,9 @@ enum class Mode { Idle, Sunrise, Ringing, Snoozed, Dusk;
   companion object { fun of(s: String) = entries.firstOrNull { it.name.equals(s, true) } ?: Idle }
 }
 
+/** auth — защита включена (без токена не отвечает); claimable — токен ещё не выдан. */
+data class Security(val auth: Boolean = false, val claimable: Boolean = false)
+
 data class WulState(
   val rev: Long,
   val time: Long,                 // 0 = модуль ещё не получил время
@@ -122,6 +125,7 @@ data class WulState(
   val display: DisplayState,
   val speaker: Speaker = Speaker(),
   val eq: SoundEq = SoundEq(),
+  val security: Security = Security(),
 ) {
   companion object {
     fun from(o: JSONObject): WulState {
@@ -162,6 +166,7 @@ data class WulState(
         o.optJSONObject("eq")?.let { SoundEq(true, it.optString("preset", "soft").ifBlank { "soft" }, it.optBoolean("on", true),
           it.optInt("hp", 150), it.optInt("body"), it.optInt("presence"), it.optInt("treble")) }
           ?: SoundEq(),
+        o.optJSONObject("security")?.let { Security(it.optBoolean("auth"), it.optBoolean("claimable")) } ?: Security(),
       )
     }
   }

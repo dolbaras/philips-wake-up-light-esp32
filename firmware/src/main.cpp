@@ -18,6 +18,8 @@
 #include "net/api.h"
 #include "net/web.h"
 #include "net/netmgr.h"
+#include "net/security.h"
+#include <nvs.h>
 #include "diag/bus_sniff.h"
 #include "diag/lamp_i2c.h"
 #include "diag/bootlog.h"
@@ -956,6 +958,7 @@ void setup() {
   ac.setTime = setLocalTime;
   ac.settingsChanged = applySettingsHw;
   ac.restoreBackup = netmgr::restoreBackup;
+  ac.securityChanged = netmgr::applyOtaPassword;
   ac.journal = [](uint32_t n) { return jr::tail(n); };
   ac.bus = [](uint32_t since) { return sniff::json(since); };
   // в пассивном режиме UART1 занят прослушкой iPad (PadSerial) — шину не трогаем
@@ -1114,6 +1117,14 @@ void setup() {
   memMark("до api");
   api::begin(ac);
   memMark("до BT");
+  sec::begin();                                      // токен и пароль OTA — до сети (OTA поднимается вместе с Wi-Fi)
+  {                                                  // NVS мал (20 КБ): предупредить заранее, а не когда запись не пройдёт
+    nvs_stats_t st;
+    if (nvs_get_stats(nullptr, &st) == ESP_OK) {
+      jr::log("NVS: занято %u из %u записей, пространств %u", (unsigned)st.used_entries, (unsigned)st.total_entries, (unsigned)st.namespace_count);
+      if (st.total_entries && st.used_entries * 10 > st.total_entries * 8) events.push_back({0, false, "NVS заполнена больше чем на 80 % — лишнее стереть"});
+    }
+  }
   // Режим «колонка»: Bluetooth первым (цельная куча), Wi-Fi не поднимаем вовсе. Падали — уже в Wi-Fi (выше, у spkLoad).
   if (spk.bt) { netmgr::beginOffline(); spkApply(); memMark("колонка"); }
   else {
@@ -1155,7 +1166,7 @@ void loop() {
   if (spk.bt) spp::loop();
   serviceLink();
 
-  if (resetAt && millis() > resetAt) { resetAt = 0; netmgr::factoryReset("Снуз ×10"); }
+  if (resetAt && millis() > resetAt) { resetAt = 0; netmgr::resetNetwork("Снуз ×10"); }
   dispTick();
   spkTick();
   pairTick();
@@ -1171,7 +1182,7 @@ void loop() {
   static uint32_t bootDownAt = 0;                        // кнопка BOOT: 10 с → сброс
   if (digitalRead(PIN_BOOT) == LOW) {
     if (!bootDownAt) bootDownAt = millis();
-    else if (millis() - bootDownAt > kBootHoldMs) { bootDownAt = 0; jr::log("СБРОС: IO0 удерживался в LOW 10 с"); netmgr::factoryReset("кнопка BOOT 10 с"); }
+    else if (millis() - bootDownAt > kBootHoldMs) { bootDownAt = 0; jr::log("СБРОС: IO0 удерживался в LOW 10 с"); netmgr::resetNetwork("кнопка BOOT 10 с"); }
   } else bootDownAt = 0;
 
   core::LocalTime now = localNow();

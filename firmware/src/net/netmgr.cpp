@@ -1,3 +1,4 @@
+#include "security.h"
 #include "../diag/journal.h"
 #include "netmgr.h"
 #include <esp_mac.h>
@@ -47,7 +48,7 @@ void markGood() {
 static void startOta() {
   if (otaOn) return;
   ArduinoOTA.setHostname("wul");
-  ArduinoOTA.setPassword(kApPass);
+  ArduinoOTA.setPassword(sec::otaPass().c_str());   // прежний, пока токен не присвоен; потом — свой (sec::)
   ArduinoOTA.setMdnsEnabled(false);              // mDNS уже поднят (net::startMdns)
   // до первой записи: пишем в половину с прошлой прошивкой — откатываться станет некуда, значит эта — рабочая
   ArduinoOTA.onStart([]() { markGood(); Serial.println("[ota] приём прошивки…"); });
@@ -217,39 +218,84 @@ void save(const std::string& ssid, const std::string* pass, const std::string& l
   restartIn(1500, "сеть сохранена");             // успеть отдать ответ
 }
 
-bool restoreBackup() {
-  size_t total = 0;
-  for (const char* k : {"alarms", "settings", "log"}) {
-    Preferences from, to; std::vector<uint8_t> buf;
-    if (from.begin("bak", true)) { size_t n = from.getBytesLength(k); if (n && n <= 4000) { buf.resize(n); from.getBytes(k, buf.data(), n); } from.end(); }
+// Копия данных пользователя (будильники, закат/настройки, журнал сна) в NVS «bak» (свежая) и «bak2» (предыдущая).
+// Пустые данные копию не затирают: два сброса подряд (второй — уже по пустому модулю) не должны стереть расписание.
+static const char* const kBakKeys[] = {"alarms", "settings", "log"};
+
+static bool copyKeys(const char* from, const char* to, size_t& total) {
+  bool any = false;
+  for (const char* k : kBakKeys) {
+    Preferences f, t; std::vector<uint8_t> buf;
+    if (f.begin(from, true)) { size_t n = f.getBytesLength(k); if (n && n <= 4000) { buf.resize(n); f.getBytes(k, buf.data(), n); } f.end(); }
     if (buf.empty()) continue;
-    if (to.begin("wul2", false)) { to.putBytes(k, buf.data(), buf.size()); to.end(); total += buf.size(); }
+    if (t.begin(to, false)) { t.putBytes(k, buf.data(), buf.size()); t.end(); total += buf.size(); any = true; }
   }
-  if (total) { jr::log("ВОССТАНОВЛЕНА копия будильников и настроек (%u байт)", (unsigned)total); jr::urgent(); restartIn(1500, "восстановление копии"); }
-  return total > 0;
+  return any;
 }
 
+static bool hasAlarms() {
+  Preferences f; size_t n = 0;
+  if (f.begin("wul2", true)) { n = f.getBytesLength("alarms"); f.end(); }
+  return n > 4;                                   // пустой список — только заголовок
+}
+
+static void rotateBackup() {
+  if (!hasAlarms()) { jr::log("копия: данных нет — прежние копии не тронуты"); return; }
+  size_t total = 0;
+  copyKeys("bak", "bak2", total);                 // прежняя свежая → предыдущая
+  total = 0;
+  copyKeys("wul2", "bak", total);
+  jr::log("копия: данные сохранены (%u байт)", (unsigned)total);
+}
+
+bool restoreBackup(int slot) {
+  size_t total = 0;
+  const bool ok = copyKeys(slot == 2 ? "bak2" : "bak", "wul2", total);
+  if (ok) { jr::log("ВОССТАНОВЛЕНА копия %d (%u байт)", slot, (unsigned)total); jr::urgent(); restartIn(1500, "восстановление копии"); }
+  return ok;
+}
+
+static void rememberReset(const char* src) {
+  Preferences p;
+  // Причина переживает сам сброс (пространство «diag» не чистим): иначе после стёртых данных не узнать, кто сбросил
+  p.begin("diag", false); p.putString("rst", src); p.putUInt("rstN", p.getUInt("rstN", 0) + 1); p.end();
+}
+
+// Сброс СЕТИ и доступа («Снуз ×10», BOOT 10 с): расписание, закат, настройки и звук остаются.
+// Нужен, когда модуль не найти в сети или потерян токен: после сброса он раздаёт точку настройки, токен — новый.
+void resetNetwork(const char* src) {
+  char w[64]; snprintf(w, sizeof w, "СБРОС СЕТИ: %s", src); bootlog::why(w);
+  jr::log("СБРОС СЕТИ И ДОСТУПА: %s (расписание сохранено)", src); jr::urgent();
+  rememberReset(src);
+  Preferences p;
+  p.begin("net", false); p.clear(); p.putBool("noseed", true); p.end();
+  p.begin("spk", false); p.clear(); p.end();     // режим колонки — иначе сброс из колонки вернул бы в колонку
+  p.begin("link", false); p.clear(); p.end();
+  sec::wipe();                                   // новые токен и пароль OTA при следующей загрузке
+  Serial.println("[net] СБРОС СЕТИ — перезагрузка в мастер настройки (расписание сохранено)");
+  restartIn(1500);
+}
+
+// Полный сброс (только из приложения/панели/API): всё, как с завода; перед этим — копия данных.
 void factoryReset(const char* src) {
   char w[64]; snprintf(w, sizeof w, "СБРОС: %s", src); bootlog::why(w);
   jr::log("СБРОС К ЗАВОДСКИМ выполняется: %s", src); jr::urgent();
+  rotateBackup();
+  rememberReset(src);
   Preferences p;
-  // Причина переживает сам сброс (пространство «diag» не чистим): иначе после стёртых будильников не узнать, кто сбросил
-  // Копия будильников, настроек заката и журнала сна: сброс случайный (2026-11-19 — посреди музыки), пользователю
-  // расписание набирать заново. Восстановление — POST /api/restore {"confirm":true}; следующий сброс заменяет копию.
-  for (const char* k : {"alarms", "settings", "log"}) {
-    Preferences from, to; std::vector<uint8_t> buf;
-    if (from.begin("wul2", true)) { size_t n = from.getBytesLength(k); if (n && n <= 4000) { buf.resize(n); from.getBytes(k, buf.data(), n); } from.end(); }
-    if (!buf.empty() && to.begin("bak", false)) { to.putBytes(k, buf.data(), buf.size()); to.end(); }
-  }
-  p.begin("diag", false); p.putString("rst", src); p.putUInt("rstN", p.getUInt("rstN", 0) + 1); p.end();
   p.begin("wul2", false); p.clear(); p.end();
   p.begin("net", false); p.clear(); p.putBool("noseed", true); p.end();
-  p.begin("spk", false); p.clear(); p.end();     // режим колонки и его настройки — иначе сброс из колонки вернул бы в колонку
-  p.begin("link", false); p.clear(); p.end();    // ручной пассивный режим, автоопределение дока
+  p.begin("spk", false); p.clear(); p.end();
+  p.begin("link", false); p.clear(); p.end();
   p.begin("eq", false); p.clear(); p.end();      // звучание динамика
   p.begin("ui", false); p.clear(); p.end();      // светодиод на плате (по умолчанию выключен)
+  sec::wipe();
   Serial.println("[net] СБРОС К ЗАВОДСКИМ — перезагрузка в мастер настройки");
   restartIn(1500);
 }
+
+// ArduinoOTA принимает пароль один раз (до begin): сменить на ходу нельзя — новый пароль вступает в силу после перезагрузки.
+// Пока модуль не перезагружен, прежний пароль ещё подходит, поэтому перезагружаем сразу (ответ API успевает уйти).
+void applyOtaPassword() { restartIn(1500, "новый пароль OTA"); }
 
 }  // namespace netmgr

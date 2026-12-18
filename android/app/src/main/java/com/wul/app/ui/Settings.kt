@@ -231,6 +231,21 @@ private fun SettingsMain(s: WulState, vm: MainViewModel, theme: ThemePref, onCha
     }
     item {
       WCard(Modifier.reveal(5), pad = 10) {
+        if (s.security.claimable) {
+          NavRow(Icons.Rounded.Lock, c.dusk, tr("Получить токен доступа", "Get the access token"),
+            tr("защита от чужих команд; токен покажем один раз и запомним", "protects against foreign commands; shown once and remembered")) { vm.claimAccess(false) }
+        } else {
+          SwitchRow(tr("Требовать токен для всего", "Require the token for everything"), s.security.auth,
+            tr("включайте, когда приложение и панель уже знают токен", "turn on once the app and the panel know the token"), c.dusk, Icons.Rounded.Lock) {
+            vm.accessAction(auth = it)
+          }
+          NavRow(Icons.Rounded.Lock, c.dusk, tr("Показать токен и пароль OTA", "Show token and OTA password"), null) { vm.accessAction() }
+          NavRow(Icons.Rounded.RestartAlt, c.dusk, tr("Сменить токен", "Regenerate the token"), null) { vm.accessAction(regenerate = "token") }
+        }
+      }
+    }
+    item {
+      WCard(Modifier.reveal(5), pad = 10) {
         NavRow(Icons.Rounded.RestartAlt, c.danger, tr("Сброс к заводским", "Factory reset"),
           tr("стереть будильники, сеть и настройки", "erase alarms, network and settings")) { confirmReset = true }
       }
@@ -420,7 +435,7 @@ private fun ButtonsPage(s: WulState, vm: MainViewModel, onBack: () -> Unit) {
         Legend(Icons.Rounded.MusicNote, tr("Звук", "Sound"), tr("включить или выключить мелодию (играет модуль)", "play or stop the melody (played by the module)"))
         Legend(Icons.Rounded.Snooze, tr("Снуз", "Snooze"), tr("во время будильника — повтор через заданные минуты", "while ringing — snooze for the set minutes"))
         Legend(Icons.Rounded.Science, tr("Свет 5 с", "Light 5 s"), tr("встроенный режим test часов; выход — так же", "the clock’s built-in test mode; same to exit"))
-        Legend(Icons.Rounded.RestartAlt, tr("Снуз ×10 за 6 с", "Snooze ×10 in 6 s"), tr("сброс к заводским (табло мигнёт 3 раза)", "factory reset (display blinks 3 times)"))
+        Legend(Icons.Rounded.RestartAlt, tr("Снуз ×10 за 6 с", "Snooze ×10 in 6 s"), tr("сброс сети и доступа, расписание остаётся (табло мигнёт 3 раза)", "reset network and access, schedule stays (display blinks 3 times)"))
       }
     }
     item {
