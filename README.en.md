@@ -58,6 +58,7 @@ export WUL_OTA_PASS=...                               # OTA password: panel “A
 pio run -e ota -t upload                              # wul.local
 pio run -e ota -t upload --upload-port 192.168.1.50   # if wul.local is not found
 ```
+Safe update in one command (schedule backup → flash → verify): `python3 firmware/tools/update_module.py` (`--ui` also uploads the panel).
 New firmware is “on trial” for the first 45 s: if it crashes or can’t bring up the network, the bootloader rolls
 back to the previous one. **Don’t switch the clock off during the first minute after an update.** In speaker mode
 Wi-Fi is off — switch back to Wi-Fi first.

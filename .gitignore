@@ -13,3 +13,6 @@ android/.idea/
 __pycache__/
 .DS_Store
 .vscode/
+
+# копии расписания, снятые update_module.py
+firmware/backups/
