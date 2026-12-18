@@ -24,6 +24,7 @@ static Config cfg;
 static DNSServer dns;
 static bool apOn = false, bleOn = false, offline = false;
 static uint32_t lastUpAt = 0, lastRetryAt = 0, restartAt = 0;
+static uint32_t lastKickAt = 0;
 static bool otaOn = false;
 static int8_t otaPend = -1;                       // -1 — ещё не спрашивали загрузчик
 static bool otaTried = false;                     // подтверждаем один раз (не вышло — не долбим каждый цикл)
@@ -135,6 +136,11 @@ void begin(const char* seedSsid, const char* seedPass) {
   }
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("wul");
+  // причину каждого обрыва — в постоянный журнал: 2026-12-18 сеть пропала на ~5 мин сразу после конца заката, причина осталась неизвестна
+  WiFi.onEvent([](arduino_event_id_t ev, arduino_event_info_t info) {
+    if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) jr::log("Wi-Fi: обрыв, причина %d, сигнал-канал %u", (int)info.wifi_sta_disconnected.reason, (unsigned)info.wifi_sta_disconnected.rssi);
+    else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) jr::log("Wi-Fi: подключён, %s", WiFi.localIP().toString().c_str());
+  });
   if (!cfg.ssid.empty()) WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
   if (!cfg.setupDone || cfg.ssid.empty()) startAp();
   lastUpAt = millis();
@@ -162,6 +168,11 @@ void loop() {
     startOta();
     if (apOn && cfg.setupDone && WiFi.softAPgetStationNum() == 0) stopAp();   // сеть вернулась
     return;
+  }
+  // потеряли сеть: автопереподключение стека иногда застревает — подталкиваем раз в 20 с (пока точка настройки не поднята)
+  if (!apOn && !cfg.ssid.empty() && millis() - lastUpAt > 20000 && millis() - lastKickAt > 20000) {
+    lastKickAt = millis(); jr::log("Wi-Fi: нет сети %u с — переподключаюсь", (unsigned)((millis() - lastUpAt) / 1000));
+    WiFi.reconnect();
   }
   if (!apOn && millis() - lastUpAt > kFallbackMs) {
     Serial.println("[net] домашняя сеть недоступна — поднимаю точку настройки");

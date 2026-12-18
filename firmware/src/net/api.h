@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <ArduinoJson.h>
 #include <string>
 #include <vector>
 #include "../core/engine.h"
@@ -86,6 +87,12 @@ struct Context {
   std::function<void(bool on)> keepAlive;
   std::function<void(bool on)> holdAudio;                     // держать аудиотракт часов (58 02 раз в 0,5 с), пока играет                // внешняя флеш: id, test — проверка записи
   std::function<std::string()> shortTest;
+  std::function<std::string()> mqttStatus;                    // MQTT: настройки (без пароля) и состояние соединения
+  std::function<std::string(JsonObjectConst)> mqttConfig;     // "" — принято, иначе причина отказа
+  std::function<std::string()> txInfo;                        // очередь кадров к часам: счётчики, ожидание по классам, замер темпа
+  std::function<void(uint32_t ms)> setTxGap;                  // минимальный промежуток между кадрами
+  std::function<void()> resetTxStats;
+  std::function<std::string(int count, uint32_t gap)> startBurst;   // замер темпа на чтениях; "" — запущен, иначе причина отказа
   std::function<std::string(uint32_t maxBytes)> journal;      // постоянный журнал событий (внешняя флеш)
   std::function<std::string()> coredump;                     // сводка последнего падения (дамп во флеш)
   std::function<std::string()> linkStats;                     // счётчики линии с часами

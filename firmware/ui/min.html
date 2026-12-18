@@ -1,0 +1,17 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wake-up Light</title>
+<style>body{font:16px system-ui,sans-serif;margin:0;padding:20px;background:#14161c;color:#e8eaf0;max-width:460px;margin:auto}h1{font-size:20px}
+input,button,select{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:10px;border:1px solid #3a3f4d;background:#1d2029;color:inherit}
+button{background:#f0a030;color:#111;border:0;font-weight:600}p,small{color:#9aa0ae}code{background:#1d2029;padding:2px 5px;border-radius:5px}#m{color:#8fd694;min-height:1.4em}</style></head><body>
+<h1>Wake-up Light</h1>
+<p id="why">Полная панель не загружена в память модуля. Первичная настройка Wi-Fi — ниже; панель заливается командой <code>python3 tools/upload_ui.py</code>.<br>
+<small>The full panel is not loaded. Wi-Fi setup is below; upload the panel with <code>python3 tools/upload_ui.py</code>.</small></p>
+<form id="f"><input id="s" placeholder="Wi-Fi (SSID)" autocomplete="off" required><input id="p" type="password" placeholder="Пароль / Password">
+<select id="l"><option value="ru">Русский</option><option value="en">English</option></select>
+<input id="t" placeholder="Часовой пояс / Time zone (POSIX)" value="EET-2EEST,M3.5.0/3,M10.5.0/4"><input id="r" placeholder="Регион / Region" value="Europe/Kyiv">
+<button>Сохранить и перезагрузить / Save and restart</button></form><div id="m"></div>
+<script>
+f.onsubmit=async e=>{e.preventDefault();m.textContent='…';try{const r=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({ssid:s.value,pass:p.value,lang:l.value,tz:t.value,region:r_.value||'',link:'wifi',t:Math.floor(Date.now()/1000)})});
+const j=await r.json();m.textContent=j.ok?'OK — модуль перезагружается / restarting':(j.error||'ошибка')}catch(x){m.textContent='OK — модуль перезагружается / restarting'}};
+const r_=document.getElementById('r');
+</script></body></html>

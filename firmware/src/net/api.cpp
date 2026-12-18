@@ -1,4 +1,5 @@
 #include "security.h"
+#include "../version.h"
 #include "api.h"
 #include <ArduinoJson.h>
 #ifdef ARDUINO
@@ -59,7 +60,7 @@ static Response state(const Request& r) {
   dev["fw"] = ctx.firmware ? ctx.firmware() : "";
   dev["connected"] = e.connected;
   if (ctx.dock && *ctx.dock()) dev["dock"] = ctx.dock();   // часы ведёт iPhone/iPad из дока — модуль не мешает
-  dev["esp"] = "esp32-wul 2.0";
+  dev["esp"] = "esp32-wul " WUL_VERSION; dev["build"] = WUL_BUILD; dev["api"] = WUL_API;
   d["mode"] = core::modeName(e.mode);
   { JsonObject sc = d["security"].to<JsonObject>(); sc["auth"] = sec::required(); sc["claimable"] = sec::claimable(); }
   d["activeAlarm"] = e.activeAlarmId;
@@ -301,6 +302,19 @@ static Response post(const std::string& p, JsonObjectConst b, bool authed) {
     if (ctx.holdAudio) ctx.holdAudio(true);
     return ok();
   }
+  if (p == "/api/mqtt") {   // {} — состояние | {"host","port","user","pass","prefix","enabled"} — сохранить (перезагрузка, если что-то изменилось)
+    if (!b.isNull() && b.size() && ctx.mqttConfig) { const std::string err = ctx.mqttConfig(b); if (!err.empty()) return fail(400, err.c_str()); }
+    return {200, ctx.mqttStatus ? ctx.mqttStatus() : "{}"};
+  }
+  if (p == "/api/diag") {   // {"txGap":мс} | {"burst":{"count":200,"gap":120}} | {"resetStats":true} — очередь и темп кадров (тихо: только чтения)
+    if (b["txGap"].is<int>() && ctx.setTxGap) ctx.setTxGap(b["txGap"].as<uint32_t>());
+    if (b["resetStats"] | false) { if (ctx.resetTxStats) ctx.resetTxStats(); }
+    if (b["burst"].is<JsonObjectConst>() && ctx.startBurst) {
+      const std::string err = ctx.startBurst(b["burst"]["count"] | 200, b["burst"]["gap"] | 120);
+      if (!err.empty()) return fail(409, err.c_str());
+    }
+    return {200, ctx.txInfo ? ctx.txInfo() : "{}"};
+  }
   if (p == "/api/link") {   // {} — переподключиться к часам | {"passive":true} — отпустить линии | {"passive":false} — вернуться
     // {"auto":false} — не уступать часы iPhone/iPad в доке (по умолчанию уступает сам), {"auto":true} — снова уступать
     if (b["auto"].is<bool>() && ctx.dockAuto) { ctx.dockAuto(b["auto"] | true); return ok(); }
@@ -440,7 +454,7 @@ static Response post(const std::string& p, JsonObjectConst b, bool authed) {
 // Какие пути требуют токен всегда (опасные: сырые кадры, шина лампы, сброс, копии, пароли, пробы линий)
 static bool adminPath(const Request& r) {
   static const char* kAdmin[] = {"/api/raw", "/api/lamp", "/api/reset", "/api/restore", "/api/security", "/api/bus", "/api/bus/edges",
-                                 "/api/link/lines", "/api/link/tap", "/api/upload"};
+                                 "/api/link/lines", "/api/link/tap", "/api/upload", "/api/diag", "/api/mqtt"};
   for (const char* a : kAdmin) if (r.path == a) return true;
   return false;
 }
@@ -455,7 +469,7 @@ Response handle(const Request& r) {
   if (r.method == "GET" && r.path == "/api/hello") {   // без токена: чтобы приложение/панель знали, что просить
     JsonDocument d;
     d["name"] = ctx.deviceName ? ctx.deviceName() : ""; d["fw"] = ctx.firmware ? ctx.firmware() : "";
-    d["auth"] = sec::required(); d["claimable"] = sec::claimable(); d["api"] = 1;
+    d["auth"] = sec::required(); d["claimable"] = sec::claimable(); d["api"] = WUL_API; d["version"] = WUL_VERSION; d["build"] = WUL_BUILD;
     d["setup"] = ctx.netInfo ? ctx.netInfo().setup : false;
     return json(d);
   }
@@ -470,6 +484,8 @@ Response handle(const Request& r) {
       JsonDocument d; d["text"] = ctx.journal ? ctx.journal(n) : std::string(); return json(d);
     }
     if (r.path == "/api/diag/coredump") return {200, ctx.coredump ? ctx.coredump() : "{}"};
+    if (r.path == "/api/mqtt")      return {200, ctx.mqttStatus ? ctx.mqttStatus() : "{}"};
+    if (r.path == "/api/diag")      return {200, ctx.txInfo ? ctx.txInfo() : "{}"};
     if (r.path == "/api/link")      return {200, ctx.linkStats ? ctx.linkStats() : "{}"};
     if (r.path == "/api/link/lines") return {200, ctx.detectLines ? ctx.detectLines() : "{}"};
     if (r.path == "/api/link/tap")  return {200, ctx.tap ? ctx.tap(std::strtoul(r.rev.c_str(), nullptr, 10)) : "{}"};

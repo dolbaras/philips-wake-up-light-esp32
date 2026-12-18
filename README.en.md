@@ -62,7 +62,12 @@ New firmware is “on trial” for the first 45 s: if it crashes or can’t brin
 back to the previous one. **Don’t switch the clock off during the first minute after an update.** In speaker mode
 Wi-Fi is off — switch back to Wi-Fi first.
 
-The web panel `firmware/ui/index.html` is embedded into the firmware automatically at build time.
+The web panel `firmware/ui/index.html` is **not** part of the firmware (the flash is needed for code): upload it to the external flash once
+and after every panel change. Until then `/` shows a small fallback page with Wi-Fi setup:
+```bash
+export WUL_HOST=wul.local WUL_TOKEN=...               # the module hands the token out on first claim (app → "Access")
+python3 firmware/tools/upload_ui.py
+```
 
 ## First setup
 1. Switch the clock on. The module starts a hotspot **`WakeUpLight-XXXX`**, password **`wakeuplight`**.

@@ -12,4 +12,5 @@ run iap          -I src/iap test/native/test_iap.cpp src/iap/iap_link.cpp
 run engine       -I src/core -I src/wul test/native/test_engine.cpp src/core/engine.cpp src/core/model.cpp src/wul/wul_frame.cpp
 run display      -I src/wul test/native/test_display.cpp src/wul/display_fx.cpp
 run eq           -I src/core test/native/test_eq.cpp
+run txq          -I src/wul test/native/test_txq.cpp src/wul/tx_queue.cpp src/wul/wul_frame.cpp
 echo "ВСЕ ТЕСТЫ ПРОШЛИ"

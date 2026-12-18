@@ -96,15 +96,17 @@ std::string tail(uint32_t maxBytes) {
       int j = cnt++; while (j > 0 && seqs[j - 1] > h[1]) { seqs[j] = seqs[j - 1]; order[j] = order[j - 1]; --j; }
       seqs[j] = h[1]; order[j] = static_cast<int>(i);
     }
-    // с новых секторов к старым, пока хватает maxBytes
-    std::string rev;
-    for (int k = cnt - 1; k >= 0 && out.size() + rev.size() < maxBytes; --k) {
-      std::string s(kSector - kHead, '\0');
-      xflash::read(secAddr(order[k]) + kHead, reinterpret_cast<uint8_t*>(&s[0]), s.size());
-      size_t e = s.find('\xFF'); if (e != std::string::npos) s.resize(e);
-      rev = s + rev;
-    }
-    out = rev;
+    // с новых секторов к старым, пока хватает maxBytes; один буфер вместо цепочки копий (память в Wi-Fi-режиме в обрез)
+    try {
+      std::string rev;
+      std::string chunk(kSector - kHead, '\0');
+      for (int k = cnt - 1; k >= 0 && rev.size() < maxBytes; --k) {
+        xflash::read(secAddr(order[k]) + kHead, reinterpret_cast<uint8_t*>(&chunk[0]), chunk.size());
+        size_t e = chunk.find('\xFF'); if (e == std::string::npos) e = chunk.size();
+        rev.insert(0, chunk, 0, e);
+      }
+      out.swap(rev);
+    } catch (const std::bad_alloc&) { out.clear(); }
   }
   portENTER_CRITICAL(&mux_);
   out.append(ram_, ramLen_);                          // ещё не записанное — тоже видно

@@ -13,6 +13,8 @@
 #include "wul/wul_client.h"
 #include "wul/wul_buttons.h"
 #include "diag/journal.h"
+#include "wul/tx_queue.h"
+#include "net/mqtt.h"
 #include "wul/display_fx.h"
 #include "core/engine.h"
 #include "net/api.h"
@@ -59,7 +61,10 @@ static iap::Link*   link_ = nullptr;
 static wul::Client* client = nullptr;
 static core::Engine engine;
 static Preferences prefs;
-static std::deque<wul::Frame> txq;
+static wul::TxQueue txq;                        // очередь кадров к часам с приоритетами (src/wul/tx_queue.h)
+static uint32_t txGapMs = 100;                  // промежуток между кадрами, мс (был 250; замер 2026-12-18: без потерь и на 30 мс; оригинал — от 32 мс); меняется /api/diag
+// замер темпа на чтениях (ничего не включает): пачка getProperty(00), считаем ответы часов
+static struct Burst { int left = 0, count = 0; uint32_t gap = 0, saved = 250, startAt = 0, lastAt = 0, sent = 0, replies = 0; bool done = false; uint32_t maxRtt = 0, lastSendAt = 0; } burst;
 static uint32_t audioGapMax = 0;                // самый долгий перерыв между «58 01/02», мс (часы глушат после ~1,5 с)
 static uint32_t audioGapAt = 0, audioGapsLong = 0;   // когда был самый долгий (с от старта); сколько раз дольше 1 с
 static uint32_t loopGapMax = 0, loopGapAt = 0;    // самый долгий оборот loop(), мс, и когда (с) — модуль «замирал»?
@@ -86,7 +91,7 @@ static void logFrame(bool rx, const wul::Frame& f) {
   static const char* H = "0123456789ABCDEF";
   std::string hex{H[f.cmd >> 4], H[f.cmd & 15]};
   for (uint8_t b : f.payload) { hex += ' '; hex += H[b >> 4]; hex += H[b & 15]; }
-  if (rx && f.cmd != 0x09 && !(f.cmd == 0x13 && !f.payload.empty() && (f.payload[0] == 0x4C || f.payload[0] == 0x57))) {
+  if (rx && f.cmd != 0x09 && !(burst.sent && !burst.done) && !(f.cmd == 0x13 && !f.payload.empty() && (f.payload[0] == 0x4C || f.payload[0] == 0x57))) {
     if (rxOdd.size() >= 12) rxOdd.pop_front();
     rxOdd.push_back(std::to_string(millis() / 1000) + " " + hex.substr(0, 29));
     jr::log("от часов необычный кадр: %s", hex.substr(0, 40).c_str());
@@ -603,7 +608,11 @@ static void switchMode(bool speaker, const char* why) {   // сохранить 
              (unsigned)audioGapsLong, (unsigned)loopGapMax, (unsigned)loopGapAt, spk.lamp ? "вкл" : "выкл");
     std::string vl; for (const auto& e : volLog) vl += (vl.empty() ? "" : ", ") + e;
     std::string rl; for (const auto& e : rxOdd) rl += (rl.empty() ? "" : ", ") + e;
-    const std::string all = std::string(r) + "тракт открыт " + std::to_string(spkOpens) + " раз; громкость (с, кто, 1..20): " + vl +
+    char qs[200]; { const wul::TxStats& t = txq.stats();
+      snprintf(qs, sizeof qs, "очередь: кадров %u, склеено %u, отброшено %u, макс. глубина %u, макс. ожидание мс (срочные/58/громк./свет/чтения) %u/%u/%u/%u/%u; ",
+               (unsigned)t.sent, (unsigned)t.coalesced, (unsigned)t.dropped, (unsigned)t.maxDepth,
+               (unsigned)t.maxWait[0], (unsigned)t.maxWait[1], (unsigned)t.maxWait[2], (unsigned)t.maxWait[3], (unsigned)t.maxWait[4]); }
+    const std::string all = std::string(r) + qs + "тракт открыт " + std::to_string(spkOpens) + " раз; громкость (с, кто, 1..20): " + vl +
                             "; от часов: " + rl + "; " + spp::stats() + "; " + audio::status() + "; " + audio::btDiag();
     Preferences p; p.begin("spk", false); p.putString("last", all.c_str()); p.end();
   }
@@ -725,7 +734,7 @@ static void spkTick() {
   if (live && !spk.active && state == Link::Online && engine.mode != core::Mode::Ringing) {
     spk.active = true; ++spkOpens;
     jr::log("колонка: тракт часов открыт (раз %u), телефон %s", (unsigned)spkOpens, btsink::peer().c_str());
-    txq.push_front(wul::setProperty(0x58, {0x01}));   // вперёд: в хвосте очереди (лампа) «58» опаздывала до 1,25 с
+    txq.pushFront(wul::setProperty(0x58, {0x01}), millis());   // вперёд: в хвосте очереди (лампа) «58» опаздывала до 1,25 с
     const uint8_t c = spk.phoneVol >= 0 ? phoneToClock(spk.phoneVol) : engine.volume;
     engine.setVolume(c); spk.volReported = c; spk.volSeen = c;
     volNote("откр", c);
@@ -736,7 +745,7 @@ static void spkTick() {
     jr::log("колонка: тракт закрыт, данных нет %u мс, линия %d", (unsigned)audio::btIdleMs(), (int)state);
     spk.active = false;
     lmStop();
-    if (state == Link::Online && !audio::playing()) txq.push_back(wul::audioStop());
+    if (state == Link::Online && !audio::playing()) txq.push(wul::audioStop(), millis());
   }
   if (spk.active && engine.mode == core::Mode::Ringing) {   // звонок важнее: телефон на паузу
     btsink::pause();
@@ -886,23 +895,17 @@ void setup() {
         evNote("Bluetooth: сопряжение разрешено кнопкой «Снуз»");
       } else engine.onButton(code, lvl, localNow(), millis());
     }
-    else if (f.cmd == wul::CMD_RET_VALUE && f.hasProperty()) engine.onClockValue(f.property(), f.value());
+    else if (f.cmd == wul::CMD_RET_VALUE && f.hasProperty()) {
+      if (burst.sent && !burst.done && f.property() == 0x00) { ++burst.replies; burst.lastAt = millis(); burst.maxRtt = std::max<uint32_t>(burst.maxRtt, millis() - burst.lastSendAt); }
+      engine.onClockValue(f.property(), f.value());
+    }
   };
 
   loadAll();
   engine.send = [](const wul::Frame& f) {
-    if (state != Link::Online || txq.size() >= 64) return;
-    // Громкость (14 00 00 VV): в очереди держим один, свежий кадр и ставим его вперёд. Раньше каждый шаг ползунка телефона
-    // становился в хвост за кадры лампы и «58» (часы берут 4 кадра/с) — громкость на часах отставала на секунды
-    // и догоняла рывками, «будто гуляет сама» (2026-11-19).
-    if (f.cmd == 0x14 && f.payload.size() == 3 && f.payload[0] == 0x00 && f.payload[1] == 0x00) {
-      for (auto it = txq.begin(); it != txq.end(); ++it)
-        if (it->cmd == 0x14 && it->payload.size() == 3 && it->payload[0] == 0x00 && it->payload[1] == 0x00) { txq.erase(it); break; }
-      const bool after58 = !txq.empty() && txq.front().cmd == 0x14 && txq.front().payload.size() == 2 && txq.front().payload[0] == 0x58;
-      txq.insert(txq.begin() + (after58 ? 1 : 0), f);    // за «58 01» (открытие тракта) — ему порядок важен
-      return;
-    }
-    txq.push_back(f);
+    if (state != Link::Online) return;
+    // Приоритеты, склейка громкости и уровня лампы, вытеснение устаревшего «погасить» — в wul::TxQueue
+    txq.push(f, millis());
   };
   engine.persistAlarms = []() { saveBlob("alarms", core::packAlarms(engine.alarms)); };
   engine.persistLog = []() { saveBlob("log", core::packLog(engine.log)); };
@@ -959,7 +962,39 @@ void setup() {
   ac.settingsChanged = applySettingsHw;
   ac.restoreBackup = netmgr::restoreBackup;
   ac.securityChanged = netmgr::applyOtaPassword;
-  ac.journal = [](uint32_t n) { return jr::tail(n); };
+  ac.journal = [](uint32_t n) {
+    // ответ занимает ~3× байт (строка, JSON-документ, текст ответа): по самому длинному свободному блоку, иначе bad_alloc → падение
+    const uint32_t room = ESP.getMaxAllocHeap() > 12000 ? (ESP.getMaxAllocHeap() - 12000) / 4 : 0;
+    return jr::tail(std::min<uint32_t>(n, std::max<uint32_t>(room, 500)));
+  };
+  ac.mqttStatus = []() { return mqtt::status(); };
+  ac.mqttConfig = [](JsonObjectConst b) { return mqtt::configure(b); };
+  ac.txInfo = []() {
+    const wul::TxStats& t = txq.stats();
+    char b[640];
+    snprintf(b, sizeof b, "{\"txGap\":%u,\"depth\":%u,\"maxDepth\":%u,\"pushed\":%u,\"sent\":%u,\"coalesced\":%u,\"purged\":%u,\"dropped\":%u,"
+             "\"maxWaitMs\":{\"urgent\":%u,\"audio\":%u,\"volume\":%u,\"light\":%u,\"bulk\":%u},"
+             "\"burst\":{\"active\":%s,\"gap\":%u,\"sent\":%u,\"replies\":%u,\"lost\":%d,\"maxRttMs\":%u,\"totalMs\":%u}}",
+             (unsigned)txGapMs, (unsigned)txq.size(), (unsigned)t.maxDepth, (unsigned)t.pushed, (unsigned)t.sent, (unsigned)t.coalesced, (unsigned)t.purged, (unsigned)t.dropped,
+             (unsigned)t.maxWait[0], (unsigned)t.maxWait[1], (unsigned)t.maxWait[2], (unsigned)t.maxWait[3], (unsigned)t.maxWait[4],
+             burst.sent && !burst.done ? "true" : "false", (unsigned)burst.gap, (unsigned)burst.sent, (unsigned)burst.replies,
+             (int)burst.sent - (int)burst.replies, (unsigned)burst.maxRtt, (unsigned)(burst.done ? burst.lastAt - burst.startAt : (burst.startAt ? millis() - burst.startAt : 0)));
+    return std::string(b);
+  };
+  ac.setTxGap = [](uint32_t ms) { txGapMs = std::max<uint32_t>(30, std::min<uint32_t>(ms, 1000)); jr::log("темп кадров к часам: %u мс", (unsigned)txGapMs); };
+  ac.resetTxStats = []() { txq.resetStats(); };
+  ac.startBurst = [](int count, uint32_t gap) -> std::string {
+    if (state != Link::Online) return "нет связи с часами";
+    if (engine.mode != core::Mode::Idle || spk.active || audio::playing()) return "часы заняты (не покой)";
+    if (burst.sent && !burst.done) return "замер уже идёт";
+    burst = Burst(); burst.count = std::max(10, std::min(count, 600)); burst.gap = std::max<uint32_t>(30, std::min<uint32_t>(gap, 1000));
+    burst.saved = txGapMs; txGapMs = burst.gap; burst.startAt = millis();
+    txq.resetStats();
+    burst.left = burst.count - 1; burst.sent = 1; burst.lastSendAt = millis();       // sent > 0 включает обработчик в loop()
+    txq.push(wul::getProperty(0x00), millis());
+    jr::log("замер темпа: %d чтений через %u мс", burst.count, (unsigned)burst.gap);
+    return "";
+  };
   ac.bus = [](uint32_t since) { return sniff::json(since); };
   // в пассивном режиме UART1 занят прослушкой iPad (PadSerial) — шину не трогаем
   ac.busCmd = [](uint32_t baud) { if (state == Link::Passive) return; if (baud) sniff::setBaud(baud); else sniff::redetect(); };
@@ -1163,6 +1198,7 @@ void loop() {
   else { link_->pump(); client->poll(); }
   if (!spk.bt) net::loop();
   netmgr::loop();                                        // в режиме колонки — только отложенная перезагрузка
+  mqtt::loop();                                          // Home Assistant по MQTT (если включено и есть Wi-Fi)
   if (spk.bt) spp::loop();
   serviceLink();
 
@@ -1198,8 +1234,7 @@ void loop() {
       // Вне очереди: в режиме колонки очередь занята лампой и громкостью (часы берут 4 кадра/с), а задержка
       // «58 02» больше ~1,5 с — и часы глушат вход дока (пауза в музыке, 2026-11-03). Одна «58 xx» в очереди — хватит.
       // «Уже в очереди» — только если «58» стоит первой: в хвосте за лампой она уйдёт слишком поздно
-      const bool queued = !txq.empty() && txq.front().cmd == 0x14 && txq.front().payload.size() == 2 && txq.front().payload[0] == 0x58;
-      if (!queued) txq.push_front(wul::setProperty(0x58, {0x02}));
+      txq.push(wul::setProperty(0x58, {0x02}), millis());      // класс Audio: один в очереди и всегда впереди лампы и громкости
     }
   }
   // будильник: громкость часов нарастает от 1 до заданной за 90 с (ступени ET2314 — по децибелам, на слух плавно)
@@ -1207,13 +1242,23 @@ void loop() {
   if (engine.mode == core::Mode::Ringing && alarmVol && now && state == Link::Online) {
     const float k = std::min(1.f, static_cast<float>(now - engine.ringStart) / 90.f);
     const uint8_t v = static_cast<uint8_t>(1 + (alarmVol - 1) * k + 0.5f);
-    if (v != rampSent && txq.size() < 8) { rampSent = v; txq.push_back(wul::setProperty(0x00, {0x00, v})); }
+    if (v != rampSent && txq.size() < 8) { rampSent = v; txq.push(wul::setProperty(0x00, {0x00, v}), millis()); }
   } else rampSent = 255;
-  if (!txq.empty() && state == Link::Online && millis() - lastTxAt >= 250) {
+  // замер темпа: по одному чтению в очередь, пока не кончится пачка; потом ждём хвост ответов 1,5 с
+  if (burst.sent && !burst.done) {
+    if (state != Link::Online || engine.mode != core::Mode::Idle) { burst.left = 0; burst.done = true; txGapMs = burst.saved; jr::log("замер темпа прерван (линия/режим)"); }
+    else if (burst.left > 0 && txq.empty()) { txq.push(wul::getProperty(0x00), millis()); burst.lastSendAt = millis(); --burst.left; ++burst.sent; }
+    else if (burst.left == 0 && txq.empty() && millis() - lastTxAt > 1500) {
+      burst.done = true; txGapMs = burst.saved;
+      jr::log("замер темпа %u мс: отправлено %u, ответов %u, потеряно %d, макс. ответ %u мс, %u мс всего", (unsigned)burst.gap, (unsigned)burst.sent,
+              (unsigned)burst.replies, (int)burst.sent - (int)burst.replies, (unsigned)burst.maxRtt, (unsigned)(millis() - burst.startAt));
+    }
+  }
+  if (!txq.empty() && state == Link::Online && millis() - lastTxAt >= txGapMs) {
     // «58 01» при уже открытом тракте часы понимают как «заглушить» — тогда шлём «58 02» (продолжать)
     static uint32_t audioAt = 0;                         // последний 58 01/02; без них > 1,5 с тракт часы закрывают
     static uint8_t audio58 = 0;
-    wul::Frame& f = txq.front();
+    wul::Frame& f = *txq.head();
     if (f.cmd == 0x14 && f.payload.size() == 2 && f.payload[0] == 0x58) {
       if (f.payload[1] == 0x01 && audio58 && millis() - audioAt < 1500) f.payload[1] = 0x02;
       if (audio58 && f.payload[1] == 0x02) {
@@ -1224,7 +1269,7 @@ void loop() {
       audio58 = f.payload[1]; audioAt = millis();
     }
     logFrame(false, f);
-    client->send(f); txq.pop_front(); lastTxAt = millis();
+    client->send(f); txq.popSent(millis()); lastTxAt = millis();
   }
 
   jr::flush(!(audio::playing() && !spk.bt));     // стирание сектора ~50 мс: при melодии из флеш не мешаем декодеру

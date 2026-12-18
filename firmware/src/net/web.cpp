@@ -6,7 +6,7 @@
 #include "api.h"
 #include "ui_gz.h"          // gzip веб-панели (tools/embed_ui.py)
 #include "../storage/melodies.h"
-#include "../storage/ext_flash.h"   // мелодии во внешней флеш (загрузка)
+#include "../storage/ext_flash.h"   // панель и мелодии во внешней флеш
 
 namespace net {
 
@@ -19,7 +19,27 @@ static void cors() {
   server.sendHeader("Cache-Control", "no-store");
 }
 
+// Панель лежит во внешней флеш как файл каталога «ui»; tools/upload_ui.py.
+// Отдаём кусками по 1 КБ прямо из флеш. Нет файла — основная страница заменяется «аваркой» из прошивки (мастер Wi-Fi).
+static bool sendFlashPage(const char* name) {
+  uint32_t off = 0, size = 0;
+  if (!melodies::find(name, off, size)) return false;
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-store");
+  server.setContentLength(size);
+  server.send(200, "text/html; charset=utf-8", "");
+  std::unique_ptr<uint8_t[]> buf(new uint8_t[1024]);
+  for (uint32_t p = 0; p < size && server.client().connected();) {
+    const uint32_t n = std::min<uint32_t>(1024, size - p);
+    xflash::read(off + p, buf.get(), n);
+    server.sendContent(reinterpret_cast<const char*>(buf.get()), n);
+    p += n;
+  }
+  return true;
+}
+
 static void sendUi() {
+  if (sendFlashPage("ui")) return;
   server.sendHeader("Content-Encoding", "gzip");
   server.sendHeader("Cache-Control", "no-store");
   server.send_P(200, "text/html; charset=utf-8", reinterpret_cast<const char*>(kUiGz), kUiGzLen);
@@ -43,7 +63,9 @@ static void handleAny() {
     if (server.hasArg("since")) r.rev = server.arg("since").c_str();      // /api/bus?since=ms
     if (server.hasArg("plain")) r.body = server.arg("plain").c_str();
     r.token = presentedToken();
-    api::Response res = api::handle(r);
+    api::Response res;
+    try { res = api::handle(r); }
+    catch (const std::exception&) { res = {503, "{\"ok\":false,\"error\":\"не хватило памяти\"}"}; }   // bad_alloc не должен ронять модуль
     cors();
     if (res.code == 304) server.send(304);
     else server.send(res.code, "application/json", res.body.c_str());
