@@ -4,6 +4,7 @@
 #include <esp_bt.h>
 #include <esp_gap_bt_api.h>
 #include "audio.h"
+#include "../diag/journal.h"
 
 namespace btsink {
 
@@ -54,10 +55,12 @@ static void onConn(esp_a2d_connection_state_t s, void*) {
   connected_ = s == ESP_A2D_CONNECTION_STATE_CONNECTED;
   if (!connected_) playing_ = false;
   Serial.printf("[bt] связь: %d\n", (int)s);
+  jr::log("bluetooth: связь %d (0 нет, 2 есть)", (int)s);
 }
 static void onAudio(esp_a2d_audio_state_t s, void*) {
   playing_ = s == ESP_A2D_AUDIO_STATE_STARTED;
   Serial.printf("[bt] звук: %d\n", (int)s);
+  jr::log("bluetooth: поток звука %d (2 идёт)", (int)s);
 }
 
 void begin(const char* name) {

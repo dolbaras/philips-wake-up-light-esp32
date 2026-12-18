@@ -19,6 +19,7 @@ void loop();                         // в режиме колонки — то�
 api::NetInfo info();
 std::vector<api::WifiNet> scan();
 void save(const std::string& ssid, const std::string* pass, const std::string& link, bool setupDone);
+bool restoreBackup();   // вернуть копию будильников/настроек/журнала, сделанную перед последним сбросом; перезагрузка
 void factoryReset(const char* src = "?");                 // стереть все настройки модуля, перезагрузиться в мастер
 void restartIn(uint32_t ms, const char* why = nullptr);
 bool wifiUp();                       // есть подключение к домашней сети (для NTP)

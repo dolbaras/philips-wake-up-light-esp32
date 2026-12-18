@@ -1,3 +1,4 @@
+#include "../diag/journal.h"
 #include "netmgr.h"
 #include <esp_mac.h>
 #include <Arduino.h>
@@ -216,9 +217,31 @@ void save(const std::string& ssid, const std::string* pass, const std::string& l
   restartIn(1500, "сеть сохранена");             // успеть отдать ответ
 }
 
+bool restoreBackup() {
+  size_t total = 0;
+  for (const char* k : {"alarms", "settings", "log"}) {
+    Preferences from, to; std::vector<uint8_t> buf;
+    if (from.begin("bak", true)) { size_t n = from.getBytesLength(k); if (n && n <= 4000) { buf.resize(n); from.getBytes(k, buf.data(), n); } from.end(); }
+    if (buf.empty()) continue;
+    if (to.begin("wul2", false)) { to.putBytes(k, buf.data(), buf.size()); to.end(); total += buf.size(); }
+  }
+  if (total) { jr::log("ВОССТАНОВЛЕНА копия будильников и настроек (%u байт)", (unsigned)total); jr::urgent(); restartIn(1500, "восстановление копии"); }
+  return total > 0;
+}
+
 void factoryReset(const char* src) {
   char w[64]; snprintf(w, sizeof w, "СБРОС: %s", src); bootlog::why(w);
+  jr::log("СБРОС К ЗАВОДСКИМ выполняется: %s", src); jr::urgent();
   Preferences p;
+  // Причина переживает сам сброс (пространство «diag» не чистим): иначе после стёртых будильников не узнать, кто сбросил
+  // Копия будильников, настроек заката и журнала сна: сброс случайный (2026-11-19 — посреди музыки), пользователю
+  // расписание набирать заново. Восстановление — POST /api/restore {"confirm":true}; следующий сброс заменяет копию.
+  for (const char* k : {"alarms", "settings", "log"}) {
+    Preferences from, to; std::vector<uint8_t> buf;
+    if (from.begin("wul2", true)) { size_t n = from.getBytesLength(k); if (n && n <= 4000) { buf.resize(n); from.getBytes(k, buf.data(), n); } from.end(); }
+    if (!buf.empty() && to.begin("bak", false)) { to.putBytes(k, buf.data(), buf.size()); to.end(); }
+  }
+  p.begin("diag", false); p.putString("rst", src); p.putUInt("rstN", p.getUInt("rstN", 0) + 1); p.end();
   p.begin("wul2", false); p.clear(); p.end();
   p.begin("net", false); p.clear(); p.putBool("noseed", true); p.end();
   p.begin("spk", false); p.clear(); p.end();     // режим колонки и его настройки — иначе сброс из колонки вернул бы в колонку

@@ -12,6 +12,7 @@
 #include "iap/iap_link.h"
 #include "wul/wul_client.h"
 #include "wul/wul_buttons.h"
+#include "diag/journal.h"
 #include "wul/display_fx.h"
 #include "core/engine.h"
 #include "net/api.h"
@@ -86,6 +87,7 @@ static void logFrame(bool rx, const wul::Frame& f) {
   if (rx && f.cmd != 0x09 && !(f.cmd == 0x13 && !f.payload.empty() && (f.payload[0] == 0x4C || f.payload[0] == 0x57))) {
     if (rxOdd.size() >= 12) rxOdd.pop_front();
     rxOdd.push_back(std::to_string(millis() / 1000) + " " + hex.substr(0, 29));
+    jr::log("от часов необычный кадр: %s", hex.substr(0, 40).c_str());
   }
   if (events.size() >= 100) dropOldEvent();
   events.push_back({millis(), rx, hex});
@@ -234,6 +236,7 @@ RTC_NOINIT_ATTR static uint32_t rtcSnapMagic;    // снимок рассвет�
 RTC_NOINIT_ATTR static uint8_t rtcSnap[sizeof(core::Engine::Snapshot)];   // байты: у структуры есть инициализаторы —
                                                  // глобальный конструктор обнулил бы её при старте       // память перед запуском Bluetooth: своб./крупнейший до и после контроллера
 static bool safeMode = false;
+static uint32_t g_boots = 0; static std::string g_bootInfo;   // для постоянного журнала (jr::) — он поднимается позже
 static const uint32_t kSnapMagic = 0x534E5031;   // «SNP1»
 static uint32_t modeSwitchAt = 0;                // переключение Wi-Fi ↔ колонка: перезагрузка в millis()
 static void memMark(const char* what) {             // диагностика памяти: «MEM этап своб./крупнейший» в /api/events
@@ -326,11 +329,12 @@ static uint32_t lastPhilipsAt = 0;             // последний кадр Ph
 static uint8_t failCount = 0;                  // неудачных подключений подряд — после первой «вынимаем» устройство явно
 static bool needOnConnected = false;
 
-static void goState(Link s) { state = s; stateAt = millis(); }
+static void goState(Link s) { state = s; stateAt = millis(); jr::log("связь с часами → состояние %d", (int)s); }
 
 // Пересоздать связь: часы должны увидеть «вынули — вставили». Со второй попытки — явное «вынуто» на 4 с.
 static void relink(const char* why) {
   Serial.printf("[link] %s — переподключение (попытка %u)\n", why, failCount + 1);
+  jr::log("ПЕРЕПОДКЛЮЧЕНИЕ часов: %s (попытка %u)", why, (unsigned)failCount + 1);
   engine.connected = false; api::bump();
   if (failCount++ > 0) detectRemoved(); else detectRelease();
   goState(Link::Release);
@@ -583,6 +587,7 @@ static uint32_t spkConnSec = 0, spkPlaySec = 0;   // итоги сеанса к�
 static uint32_t spkOpens = 0;                     // сколько раз открывали тракт часов (каждый раз — пауза и «подъём» звука)
 static std::deque<std::string> volLog;            // журнал громкости сеанса: «секунда источник значение»
 static void volNote(const char* who, int v) {
+  jr::log("громкость %s → %d", who, v);
   char b[40]; snprintf(b, sizeof b, "%u %s %d", (unsigned)(millis() / 1000), who, v);
   volLog.push_back(b); if (volLog.size() > 14) volLog.pop_front();
 }
@@ -600,6 +605,8 @@ static void switchMode(bool speaker, const char* why) {   // сохранить 
                             "; от часов: " + rl + "; " + spp::stats() + "; " + audio::status() + "; " + audio::btDiag();
     Preferences p; p.begin("spk", false); p.putString("last", all.c_str()); p.end();
   }
+  jr::log("ПЕРЕКЛЮЧЕНИЕ режима → %s (%s); играло %u с, мин. память %u", speaker ? "колонка" : "Wi-Fi", why, (unsigned)spkPlaySec, (unsigned)ESP.getMinFreeHeap());
+  jr::urgent();
   spkNext = speaker ? 1 : 0; spkSave();
   char b[80]; snprintf(b, sizeof b, "режим → %s (%s)", speaker ? "колонка" : "Wi-Fi", why);
   events.push_back({millis(), false, b});
@@ -715,6 +722,7 @@ static void spkTick() {
   const bool live = audio::btActive();
   if (live && !spk.active && state == Link::Online && engine.mode != core::Mode::Ringing) {
     spk.active = true; ++spkOpens;
+    jr::log("колонка: тракт часов открыт (раз %u), телефон %s", (unsigned)spkOpens, btsink::peer().c_str());
     txq.push_front(wul::setProperty(0x58, {0x01}));   // вперёд: в хвосте очереди (лампа) «58» опаздывала до 1,25 с
     const uint8_t c = spk.phoneVol >= 0 ? phoneToClock(spk.phoneVol) : engine.volume;
     engine.setVolume(c); spk.volReported = c; spk.volSeen = c;
@@ -723,6 +731,7 @@ static void spkTick() {
     Serial.printf("[bt] играет: %s, громкость %u\n", btsink::peer().c_str(), c);
   } else if (spk.active && (audio::btIdleMs() > kSpkIdleCloseMs || state != Link::Online)) {
     volNote("закр", engine.volume);
+    jr::log("колонка: тракт закрыт, данных нет %u мс, линия %d", (unsigned)audio::btIdleMs(), (int)state);
     spk.active = false;
     lmStop();
     if (state == Link::Online && !audio::playing()) txq.push_back(wul::audioStop());
@@ -823,7 +832,15 @@ void setup() {
       events.push_back({0, false, h});
     }
     events.push_back({0, false, buf});
-    events.push_back({0, false, bootlog::begin(boots, reason, reason == ESP_RST_POWERON)});
+    const std::string prevBoots = bootlog::begin(boots, reason, reason == ESP_RST_POWERON);
+    events.push_back({0, false, prevBoots});
+    g_boots = boots; g_bootInfo = std::string(buf) + "; " + prevBoots;
+    {                                                     // последний сброс к заводским (если был): кто и сколько раз всего
+      Preferences dp; String rs;
+      if (dp.begin("diag", true)) { rs = dp.getString("rst", ""); const uint32_t n = dp.getUInt("rstN", 0); dp.end();
+        if (rs.length()) { events.push_back({0, false, std::string("последний сброс к заводским: ") + rs.c_str() + " (всего " + std::to_string(n) + ")"});
+                           g_bootInfo += std::string("; последний сброс к заводским: ") + rs.c_str() + " (всего " + std::to_string(n) + ")"; } }
+    }
     Serial.printf("\n=== Wake-up Light ESP32 === %s\n", buf);
   }
   bool passive;                                           // к часам подключён iPad — на линию не выходим даже на миг
@@ -861,6 +878,7 @@ void setup() {
     logFrame(true, f);
     uint8_t code, lvl;
     if (wul::parseRc(f, code, lvl)) {
+      jr::log("кнопка часов %02X уровень %u (режим %s)", code, lvl, core::modeName(engine.mode));
       if (pairAsk.on && code == 0x04) {               // «Снуз» — разрешить новый телефон
         pairAsk.on = false; btsink::pairReply(true); dispClock();
         evNote("Bluetooth: сопряжение разрешено кнопкой «Снуз»");
@@ -870,7 +888,20 @@ void setup() {
   };
 
   loadAll();
-  engine.send = [](const wul::Frame& f) { if (state == Link::Online && txq.size() < 64) txq.push_back(f); };
+  engine.send = [](const wul::Frame& f) {
+    if (state != Link::Online || txq.size() >= 64) return;
+    // Громкость (14 00 00 VV): в очереди держим один, свежий кадр и ставим его вперёд. Раньше каждый шаг ползунка телефона
+    // становился в хвост за кадры лампы и «58» (часы берут 4 кадра/с) — громкость на часах отставала на секунды
+    // и догоняла рывками, «будто гуляет сама» (2026-11-19).
+    if (f.cmd == 0x14 && f.payload.size() == 3 && f.payload[0] == 0x00 && f.payload[1] == 0x00) {
+      for (auto it = txq.begin(); it != txq.end(); ++it)
+        if (it->cmd == 0x14 && it->payload.size() == 3 && it->payload[0] == 0x00 && it->payload[1] == 0x00) { txq.erase(it); break; }
+      const bool after58 = !txq.empty() && txq.front().cmd == 0x14 && txq.front().payload.size() == 2 && txq.front().payload[0] == 0x58;
+      txq.insert(txq.begin() + (after58 ? 1 : 0), f);    // за «58 01» (открытие тракта) — ему порядок важен
+      return;
+    }
+    txq.push_back(f);
+  };
   engine.persistAlarms = []() { saveBlob("alarms", core::packAlarms(engine.alarms)); };
   engine.persistLog = []() { saveBlob("log", core::packLog(engine.log)); };
   engine.persistSettings = saveSettings;
@@ -886,7 +917,8 @@ void setup() {
     if (idx >= core::kSoundCount || !audio::play(core::kSoundFiles[idx], kLineGain * gainK(), true)) audio::tone(440 + idx * 60, kLineGain * gainK() * 0.5f, 0, audio::Ch::Both, true);
   };
   engine.stopSound = []() { audio::stop(); };
-  engine.factoryReset = []() { resetAt = millis() + 2500; Serial.println("[btn] сочетание «сброс» (Снуз ×10)"); };
+  engine.factoryReset = []() { resetAt = millis() + 2500; Serial.println("[btn] сочетание «сброс» (Снуз ×10)");
+    jr::log("СБРОС: сочетание Снуз ×10 принято, колонка=%d играет=%d", (int)spk.bt, (int)spk.active); jr::urgent(); };
   // звук будильника/заката раньше играл iPad через аудио дока; у нас — ЦАП PCM5102A (подключим позже)
 
   spkLoad();
@@ -920,9 +952,11 @@ void setup() {
   ac.netInfo = netmgr::info;
   ac.scan = netmgr::scan;
   ac.saveNetwork = netmgr::save;
-  ac.factoryReset = []() { netmgr::factoryReset("из приложения/API"); };
+  ac.factoryReset = []() { jr::log("СБРОС: запрос из приложения/API"); netmgr::factoryReset("из приложения/API"); };
   ac.setTime = setLocalTime;
   ac.settingsChanged = applySettingsHw;
+  ac.restoreBackup = netmgr::restoreBackup;
+  ac.journal = [](uint32_t n) { return jr::tail(n); };
   ac.bus = [](uint32_t since) { return sniff::json(since); };
   // в пассивном режиме UART1 занят прослушкой iPad (PadSerial) — шину не трогаем
   ac.busCmd = [](uint32_t baud) { if (state == Link::Passive) return; if (baud) sniff::setBaud(baud); else sniff::redetect(); };
@@ -1097,6 +1131,8 @@ void setup() {
   if (safeMode) Serial.println("[bt] безопасный режим: колонка не запускается (прошлые загрузки падали)");
   memMark("звук");
   xflash::begin(PIN_FL_SCK, PIN_FL_MISO, PIN_FL_MOSI, PIN_FL_CS);
+  jr::begin(g_boots);
+  jr::log("ЗАГРУЗКА %s", g_bootInfo.c_str()); jr::urgent();
   melodies::begin();
   memMark("мелодии");
 
@@ -1135,7 +1171,7 @@ void loop() {
   static uint32_t bootDownAt = 0;                        // кнопка BOOT: 10 с → сброс
   if (digitalRead(PIN_BOOT) == LOW) {
     if (!bootDownAt) bootDownAt = millis();
-    else if (millis() - bootDownAt > kBootHoldMs) { bootDownAt = 0; netmgr::factoryReset("кнопка BOOT 10 с"); }
+    else if (millis() - bootDownAt > kBootHoldMs) { bootDownAt = 0; jr::log("СБРОС: IO0 удерживался в LOW 10 с"); netmgr::factoryReset("кнопка BOOT 10 с"); }
   } else bootDownAt = 0;
 
   core::LocalTime now = localNow();
@@ -1180,9 +1216,19 @@ void loop() {
     client->send(f); txq.pop_front(); lastTxAt = millis();
   }
 
-  static uint32_t lastTick = 0, lastWifiLog = 0;
+  jr::flush(!(audio::playing() && !spk.bt));     // стирание сектора ~50 мс: при melодии из флеш не мешаем декодеру
+  static uint32_t lastTick = 0, lastWifiLog = 0, lastBeat = 0;
+  static core::Mode lastMode = core::Mode::Idle;
   if (millis() - lastTick >= 1000) {
     lastTick = millis();
+    if (engine.mode != lastMode) { jr::log("режим движка %s → %s", core::modeName(lastMode), core::modeName(engine.mode)); lastMode = engine.mode; }
+    if (millis() - lastBeat >= (spk.active || btsink::connected() ? 20000u : 120000u)) {   // «пульс»: жив ли, память, перерывы
+      lastBeat = millis();
+      jr::log("пульс: память %u мин %u, связь %d, колонка bt=%d тел=%d играет=%d тракт=%d, громкость часов %u, режим %s, цикл макс %u мс, Wi-Fi %d",
+              (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), (int)state, (int)spk.bt, (int)btsink::connected(),
+              (int)btsink::streaming(), (int)spk.active, (unsigned)engine.volume, core::modeName(engine.mode), (unsigned)loopGapMax,
+              (int)netmgr::wifiUp());
+    }
     bootlog::tick(spk.bt);
     if (now) {
       static bool restored = false;                    // один раз, до первого tick: вспомнить кривую, идущую в часах

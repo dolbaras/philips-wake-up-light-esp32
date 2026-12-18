@@ -1,3 +1,4 @@
+#include "../diag/journal.h"
 #include <memory>
 #include "melodies.h"
 #include <Arduino.h>
@@ -50,7 +51,7 @@ static uint32_t freeStart() {
 
 std::string listJson() {
   std::string j = "{\"size\":" + std::to_string(xflash::size()) + ",\"free\":" +
-                  std::to_string(xflash::size() ? xflash::size() - kSector - freeStart() : 0) + ",\"files\":[";
+                  std::to_string(xflash::size() ? xflash::size() - kSector - jr::kBytes - freeStart() : 0) + ",\"files\":[";
   bool first = true;
   for (int i = 0; i < count_; ++i) {
     if (dir_[i].valid != 1) continue;
@@ -92,7 +93,7 @@ std::string uploadBegin(const char* name) {
 bool uploadWrite(const uint8_t* d, size_t n) {
   if (!up_.on) return false;
   const uint32_t a = up_.e.off + up_.pos;
-  if (a + n > xflash::size() - kSector) { up_.on = false; return false; }   // последний сектор — под самопроверку
+  if (a + n > xflash::size() - kSector - jr::kBytes) { up_.on = false; return false; }   // последний сектор — под самопроверку
   while (up_.erased < a + n) { xflash::eraseSector(up_.erased); up_.erased += kSector; }
   xflash::program(a, d, n);
   up_.pos += n;

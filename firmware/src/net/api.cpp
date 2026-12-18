@@ -369,6 +369,11 @@ static Response post(const std::string& p, JsonObjectConst b) {
     e.send(f);
     return ok();
   }
+  if (p == "/api/restore") {
+    if (!(b["confirm"] | false)) return fail(400, "нужно {\"confirm\":true}");
+    if (!ctx.restoreBackup || !ctx.restoreBackup()) return fail(404, "копии нет");
+    return ok();
+  }
   if (p == "/api/reset") {
     if (!(b["confirm"] | false)) return fail(400, "нужно {\"confirm\":true}");
     if (ctx.factoryReset) ctx.factoryReset();
@@ -383,6 +388,11 @@ Response handle(const Request& r) {
     if (r.path == "/api/log")       return log();
     if (r.path == "/api/wifi/scan") return scan();
     if (r.path == "/api/events")    return {200, ctx.events ? ctx.events() : "[]"};
+    if (r.path == "/api/journal") {   // ?rev=<байт> — сколько последних байт, по умолчанию 12000, не больше 60000
+      uint32_t n = r.rev.empty() ? 12000 : std::strtoul(r.rev.c_str(), nullptr, 10);
+      n = std::max<uint32_t>(500, std::min<uint32_t>(n, 60000));
+      JsonDocument d; d["text"] = ctx.journal ? ctx.journal(n) : std::string(); return json(d);
+    }
     if (r.path == "/api/diag/coredump") return {200, ctx.coredump ? ctx.coredump() : "{}"};
     if (r.path == "/api/link")      return {200, ctx.linkStats ? ctx.linkStats() : "{}"};
     if (r.path == "/api/link/lines") return {200, ctx.detectLines ? ctx.detectLines() : "{}"};

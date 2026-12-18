@@ -45,6 +45,7 @@ struct Context {
   std::function<std::vector<WifiNet>()> scan;
   // сохранить сеть/связь и перезагрузиться; pass == nullptr — оставить прежний
   std::function<void(const std::string& ssid, const std::string* pass, const std::string& link, bool setupDone)> saveNetwork;
+  std::function<bool()> restoreBackup;                        // вернуть копию данных, снятую перед последним сбросом
   std::function<void()> factoryReset;                         // стереть всё и перезагрузиться
   std::function<void(core::LocalTime)> setTime;               // время от телефона/браузера
   std::function<void()> settingsChanged;                      // применить tz и т.п.
@@ -82,6 +83,7 @@ struct Context {
   std::function<void(bool on)> keepAlive;
   std::function<void(bool on)> holdAudio;                     // держать аудиотракт часов (58 02 раз в 0,5 с), пока играет                // внешняя флеш: id, test — проверка записи
   std::function<std::string()> shortTest;
+  std::function<std::string(uint32_t maxBytes)> journal;      // постоянный журнал событий (внешняя флеш)
   std::function<std::string()> coredump;                     // сводка последнего падения (дамп во флеш)
   std::function<std::string()> linkStats;                     // счётчики линии с часами
   std::function<void()> relink;                               // пересоздать связь с часами
