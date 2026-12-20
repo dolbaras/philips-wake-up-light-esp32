@@ -52,6 +52,7 @@ class Engine {
   bool    answerMorning(int quality, int ease, const char* note);
   void    previewSound(uint8_t idx, uint8_t volume);        // «Play sound» в настройках
   void    stopPreview();
+  float   duskFade(LocalTime now) const;                    // программное затухание заката: множитель 1…0 (1 — не в закате)
 
   // --- входящее от часов ---
   void onConnected(LocalTime now);                          // после хендшейка
@@ -117,6 +118,12 @@ class Engine {
   // Своя рампа яркости через 4C (кривая часов при горящей лампе сначала роняет её до минимума)
   uint8_t snoozes_ = 0;                  // снузы текущего будильника, если записи сна ещё нет
   LocalTime autoOffAt_ = 0;              // погасить свет после будильника (settings.lightOffAfterAlarm)
+  // удержание громкости часов, пока идёт звук (hold_): want_ — что должно быть, часы могут «уводить» её сами
+  bool hold_ = false; uint8_t want_ = 0, ringVol_ = 0, asserts_ = 0;
+  LocalTime lastVolPoll_ = 0;
+  void holdVolume(uint8_t v);
+  void assertVolume();
+  void silence();                                           // остановить звук и снять удержание громкости
   bool duskMusic_ = false;               // музыка текущего заката (кнопка «Звук» глушит её, не трогая настройку)
   LocalTime lightWaitUntil_ = 0;         // после связи ждём ответ 4C: горит ли лампа — от этого зависит рассвет
   uint8_t lastDoneId_ = 0;               // последнее обработанное срабатывание — в снимок

@@ -415,6 +415,11 @@ nav.tabs .badge{position:absolute;top:8px;right:calc(50% - 18px);width:8px;heigh
       <div class="field"><div class="lab"><span class="ttl"><span class="pill"><svg class="icon sm"><use href="#i-vol-lo"/></svg></span>Усиление</span><span class="val num" id="gainV"></span></div>
         <div class="rng"><span class="bub" id="gainB"></span><input type="range" id="gain" min="10" max="100" step="5" aria-label="Усиление"></div>
         <p class="hint">Уровень сигнала модуля — мелодии и Bluetooth-колонка. 100 % — громко, как было до ноября 2026; 50 % — вдвое тише.</p></div>
+      <div class="field"><div class="lab"><span class="ttl"><span class="pill"><svg class="icon sm"><use href="#i-vol-lo"/></svg></span>Нарастание будильника</span><span class="val num" id="rampV"></span></div>
+        <div class="rng"><span class="bub" id="rampB"></span><input type="range" id="ramp" min="0" max="180" step="10" aria-label="Нарастание громкости будильника"></div></div>
+      <div class="field"><div class="lab"><span class="ttl"><span class="pill"><svg class="icon sm"><use href="#i-vol-lo"/></svg></span>Затухание заката</span><span class="val num" id="fadeV"></span></div>
+        <div class="rng"><span class="bub" id="fadeB"></span><input type="range" id="fade" min="0" max="60" step="5" aria-label="Затухание музыки заката, дБ"></div>
+        <p class="hint">Нарастание: будильник стартует тихо и доходит до заданной громкости за это время (0 — сразу заданная). Затухание: музыка заката плавно стихает к концу.</p></div>
     </div>
 
     <h2>Кнопки часов</h2>
@@ -1037,6 +1042,8 @@ function render() {
   $('volV').textContent = S.volume;
   setRange($('gain'), S.settings.outputGain ?? 50);
   $('gainV').textContent = (S.settings.outputGain ?? 50) + ' %';
+  setRange($('ramp'), S.settings.alarmRampSec ?? 0); $('rampV').textContent = rampTxt(S.settings.alarmRampSec ?? 0);
+  setRange($('fade'), S.settings.duskFadeDb ?? 40); $('fadeV').textContent = fadeTxt(S.settings.duskFadeDb ?? 40);
   setSwitch($('track'), S.settings.trackBedtime);
   setSwitch($('morning'), S.settings.morningQuestion);
   document.querySelectorAll('#autoOff button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === (S.settings.lightOffAfterAlarm || 0)));
@@ -1125,7 +1132,7 @@ async function poll(force) {
     if (first && params.get('edit')) openEditor(S.alarms.find(a => a.id === +params.get('edit')) || null);  // ?edit=new|id
   }
 }
-setInterval(() => poll(false), 1500);
+setInterval(() => poll(false), 1000);
 setInterval(() => { if (S && S.time) { S.time++; if (S.mode !== 'idle') render(); } }, 1000);
 
 // ---------- будильники ----------
@@ -1235,11 +1242,28 @@ $('mStop').onclick = () => act('/api/alarm/stop');
 $('mSnooze').onclick = () => act('/api/alarm/snooze');
 
 // ---------- настройки ----------
-const sendDisp = debounce(v => act('/api/brightness', { v }), 200);
-const sendVol = debounce(v => act('/api/volume', { v }), 200);
+// Ползунки шлют значение прямо при перетаскивании: «последнее побеждает», один запрос в полёте, пауза 70 мс между запросами
+const liveQ = {};
+function live(key, path, body) {
+  const q = liveQ[key] || (liveQ[key] = { busy: false, next: null });
+  q.next = { path, body };
+  if (q.busy) return;
+  q.busy = true;
+  (async () => {
+    while (q.next) { const n = q.next; q.next = null; await api(n.path, n.body); await new Promise(r => setTimeout(r, 70)); }
+    q.busy = false; poll(true);
+  })();
+}
+const sendDisp = v => live('disp', '/api/brightness', { v });
+const sendVol = v => live('vol', '/api/volume', { v });
 $('disp').addEventListener('input', e => { $('dispV').textContent = e.target.value; sendDisp(+e.target.value); });
 $('vol').addEventListener('input', e => { $('volV').textContent = e.target.value; sendVol(+e.target.value); });
-const sendGain = debounce(v => act('/api/settings', { outputGain: v }), 300);
+const rampTxt = v => v ? v + ' с' : 'нет', fadeTxt = v => v ? '−' + v + ' дБ' : 'нет';
+rng($('ramp'), rampTxt); rng($('fade'), fadeTxt);
+$('ramp').addEventListener('input', e => { $('rampV').textContent = rampTxt(+e.target.value); sendRamp(+e.target.value); });
+$('fade').addEventListener('input', e => { $('fadeV').textContent = fadeTxt(+e.target.value); sendFade(+e.target.value); });
+const sendRamp = debounce(v => act('/api/settings', { alarmRampSec: v }), 300), sendFade = debounce(v => act('/api/settings', { duskFadeDb: v }), 300);
+const sendGain = debounce(v => act('/api/settings', { outputGain: v }), 250);
 $('gain').addEventListener('input', e => { $('gainV').textContent = e.target.value + ' %'; sendGain(+e.target.value); });
 let dispSec = 60;
 const dispSecUpd = () => document.querySelectorAll('#dispSec button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.v === dispSec));
@@ -1269,7 +1293,8 @@ function padPress(k) {
 document.querySelector('.clockpad svg').addEventListener('click', e => { const k = e.target.closest('.key'); if (k) padPress(k.dataset.k); });
 document.querySelector('.clockpad svg').addEventListener('keydown', e => { const k = e.target.closest('.key'); if (k && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); padPress(k.dataset.k); } });
 $('lampOn').onclick = () => act('/api/light', { on: !(S.clock && S.clock.lightOn) });
-$('lampLvl').onchange = e => act('/api/light', { on: true, level: +e.target.value });
+$('lampLvl').addEventListener('input', e => live('lamp', '/api/light', { on: true, level: +e.target.value }));
+$('lampLvl').onchange = e => live('lamp', '/api/light', { on: true, level: +e.target.value });
 $('btnSndOpen').onclick = () => $('btnSounds').classList.toggle('hidden');
 $('soundOn').onclick = () => act('/api/sound', { on: !(S.clock && S.clock.soundOn) });
 $('resetCombo').onclick = () => act('/api/settings', { resetCombo: !(S.settings.resetCombo !== false) });

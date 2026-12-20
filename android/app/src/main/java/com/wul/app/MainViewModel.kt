@@ -70,6 +70,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     poll1()
   }
   fun dismissTokenAsk() { _needToken.value = false }
+  /** Окно токена можно закрыть «Позже» — кнопка на экране подключения открывает его снова. */
+  fun askTokenAgain() { tokenAsked = true; _needToken.value = true }
   fun closeSecrets() { _secrets.value = null }
   private fun askToken() {
     if (!tokenAsked) { tokenAsked = true; _needToken.value = true }
@@ -225,7 +227,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     pollJob = viewModelScope.launch {
       while (isActive) {
         poll(force = false)
-        delay(1500)
+        delay(1000)
       }
     }
   }
@@ -246,6 +248,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
       }
       _online.value = true
       failures = 0
+      if (s != null) runCatching { a.log() }.onSuccess { _log.value = it }   // журнал — только когда состояние изменилось
     } catch (e: AuthException) {
       _online.value = true; failures = 0     // модуль на связи, просто просит токен
       askToken()
@@ -330,7 +333,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   fun loadLog() = viewModelScope.launch {
     val a = api ?: return@launch
-    runCatching { a.log() }.onSuccess { _log.value = it }
   }
 
   fun scanWifi() {
@@ -381,6 +383,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
   fun settings(body: JSONObject) = act("/api/settings", body)
   fun volume(v: Int) = act("/api/volume", JSONObject().put("v", v))
   fun brightness(v: Int) = act("/api/brightness", JSONObject().put("v", v))
+
+  // Ползунки шлют значение прямо при перетаскивании: «последнее побеждает», один запрос в полёте, пауза 70 мс.
+  // Опроса между запросами нет — свежее состояние берём один раз, когда палец отпущен (его делает обычный volume/light/brightness).
+  private class Live { var busy = false; var next: Pair<String, JSONObject>? = null }
+  private val lives = HashMap<String, Live>()
+  private fun live(key: String, path: String, body: JSONObject) {
+    val q = lives.getOrPut(key) { Live() }
+    q.next = path to body
+    if (q.busy) return
+    q.busy = true
+    viewModelScope.launch {
+      val a = api
+      try {
+        while (a != null) {
+          val n = q.next ?: break
+          q.next = null
+          try { a.post(n.first, n.second) } catch (e: AuthException) { break } catch (e: Exception) { /* следующий придёт сам */ }
+          delay(70)
+        }
+      } finally { q.busy = false }
+    }
+  }
+  fun liveVolume(v: Int) = live("vol", "/api/volume", JSONObject().put("v", v))
+  fun liveBrightness(v: Int) = live("disp", "/api/brightness", JSONObject().put("v", v))
+  fun liveLight(level: Int) = live("lamp", "/api/light", JSONObject().put("on", true).put("level", level.coerceIn(1, 20)))
   fun preview(idx: Int, vol: Int) = act("/api/preview", JSONObject().put("idx", idx).put("volume", vol))
   fun previewStop() = act("/api/preview/stop")
   /** Звучание динамика: пресет (off|soft|warm|clear|loud) или ручки — любые из них, модуль сам отметит «свой».

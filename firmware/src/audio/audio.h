@@ -28,6 +28,7 @@ void btWrite(const uint8_t* pcm, uint32_t len);
 bool btBuffer();                         // выделить кольцо потока (при включении колонки)
 void btRate(uint32_t hz);
 void setEq(bool on, float hpHz, float body, float presence, float treble);   // звучание динамика (core/eq.h)
+void setBtMute(bool on);                 // приглушить поток колонки (плавно ≈20 мс) — пока часы не приняли громкость
 void setBtGain(float g);                 // уровень потока 0..1 (как у мелодий)
 bool btActive();                         // звук Bluetooth шёл последние 1,5 с
 uint32_t btIdleMs();                     // мс без данных от телефона (0xFFFFFFFF — ещё не было)

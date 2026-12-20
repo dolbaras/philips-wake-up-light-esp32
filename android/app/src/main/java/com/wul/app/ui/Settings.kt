@@ -144,15 +144,22 @@ private fun SettingsMain(s: WulState, vm: MainViewModel, theme: ThemePref, onCha
     item {
       WCard(Modifier.reveal(0)) {
         SliderRow(tr("Яркость табло", "Display brightness"), s.settings.displayBrightness, 0..7,
-          startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh) { vm.brightness(it) }
+          startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh, onLive = { vm.liveBrightness(it) }) { vm.brightness(it) }
         SliderRow(tr("Громкость", "Volume"), s.volume, 0..20,
-          startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp) { vm.volume(it) }
+          startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp, onLive = { vm.liveVolume(it) }) { vm.volume(it) }
         SliderRow(tr("Усиление", "Gain"), s.settings.outputGain, 10..100, format = { "$it %" }, step = 5,
           startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp) {
           vm.settings(JSONObject().put("outputGain", it))
         }
         Muted(tr("Уровень сигнала модуля — мелодии и колонка. 100 % — громко, как было раньше; 50 % — вдвое тише.",
           "The module's signal level — melodies and the speaker. 100% is loud, as before; 50% is half as loud."), size = 13)
+        val offS = tr("нет", "off"); val secS = tr("с", "s"); val dbS = tr("дБ", "dB")
+        SliderRow(tr("Нарастание будильника", "Alarm fade-in"), s.settings.alarmRampSec, 0..180, step = 10,
+          format = { if (it == 0) offS else "$it $secS" }) { vm.settings(JSONObject().put("alarmRampSec", it)) }
+        SliderRow(tr("Затухание заката", "Sleep fade-out"), s.settings.duskFadeDb, 0..60, step = 5,
+          format = { if (it == 0) offS else "−$it $dbS" }) { vm.settings(JSONObject().put("duskFadeDb", it)) }
+        Muted(tr("Нарастание: будильник стартует тихо и доходит до заданной громкости за это время (0 — сразу заданная). Затухание: музыка заката плавно стихает к концу.",
+          "Fade-in: the alarm starts quietly and reaches the set volume in this time (0 — straight away). Fade-out: sleep music fades gradually toward the end."), size = 13)
       }
     }
     item { SectionTitle(tr("Модуль", "Module")) }
@@ -413,7 +420,7 @@ private fun ButtonsPage(s: WulState, vm: MainViewModel, onBack: () -> Unit) {
           c.dawn, Icons.Rounded.Lightbulb) { vm.light(on = it) }
         SliderRow(tr("Яркость лампы", "Lamp brightness"), s.clock.lightLevel, 1..20,
           brush = Brush.horizontalGradient(listOf(dawnColor(.15f), dawnColor(.55f), dawnColor(.9f))),
-          startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh) { vm.light(on = true, level = it) }
+          startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh, onLive = { vm.liveLight(it) }) { vm.light(on = true, level = it) }
         LevelBar(if (s.clock.lightOn) s.clock.lightLevel else 0)
         Spacer(Modifier.height(6.dp))
         SwitchRow(tr("Звук кнопкой Звук", "Sound button"), s.clock.soundOn,

@@ -85,7 +85,7 @@ fun SpeakerScreen(s: WulState, vm: MainViewModel) {
         }
         Spacer(Modifier.height(12.dp))
         SliderRow(tr("Громкость часов", "Clock volume"), s.volume, 0..20, accent = c.dusk,
-          startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp) { vm.volume(it) }
+          startIcon = Icons.AutoMirrored.Rounded.VolumeDown, endIcon = Icons.AutoMirrored.Rounded.VolumeUp, onLive = { vm.liveVolume(it) }) { vm.volume(it) }
         Muted(tr("связана с громкостью телефона", "linked to the phone volume"), size = 12)
       }
     }
@@ -110,7 +110,7 @@ fun SpeakerScreen(s: WulState, vm: MainViewModel) {
           c.dawn, Icons.Rounded.Lightbulb) { vm.light(on = it) }
         AnimatedVisibility(!(sp.lamp && sp.playing), enter = fadeIn(), exit = fadeOut()) {
           SliderRow(tr("Яркость лампы", "Lamp brightness"), s.clock.lightLevel, 1..20,
-            startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh) { vm.light(on = true, level = it) }
+            startIcon = Icons.Rounded.BrightnessLow, endIcon = Icons.Rounded.BrightnessHigh, onLive = { vm.liveLight(it) }) { vm.light(on = true, level = it) }
         }
       }
     }

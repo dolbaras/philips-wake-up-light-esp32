@@ -334,6 +334,54 @@ int main() {
     Settings g3; CHECK(g3.outputGain == 50 && g3.btConfirm);     // старые настройки (v3) — вдвое тише, с подтверждением
   }
 
+  { // громкость: старт на заданной, удержание, нарастание по настройке, затухание заката (2026-12-20)
+    std::vector<std::string> ov; int pl = 0;
+    Engine v; v.send = [&](const wul::Frame& f) { ov.push_back(hex(f)); }; v.playSound = [&](uint8_t, uint8_t) { ++pl; };
+    v.stopSound = [] {};
+    Alarm av; av.hour = 7; av.minute = 0; av.volume = 12; av.sound = true; av.light = false; av.sunriseMin = 10; av.snoozeMin = 9;
+    v.upsertAlarm(av, T(2026, 12, 20, 6, 0));
+    v.tick(T(2026, 12, 20, 6, 50)); ov.clear();
+    v.tick(T(2026, 12, 20, 7, 0));
+    CHECK(v.mode == Mode::Ringing && pl == 1);
+    CHECK(has(ov, "041414000C") && has(ov, "041400000C") && v.volume == 12);        // ALMVOL и громкость сразу заданная (нарастание выкл)
+    ov.clear();
+    v.onClockValue(0x00, {0, 9});                                                  // часы «увели» громкость
+    CHECK(has(ov, "041400000C"));                                                  // вернули
+    ov.clear();
+    v.onButton(0x05, 14, T(2026, 12, 20, 7, 0, 3), 1000);                          // пользователь нажал «+» — новая цель
+    v.onClockValue(0x00, {0, 14});
+    CHECK(v.volume == 14 && ov.empty());
+    v.snoozeAlarm(T(2026, 12, 20, 7, 0, 5)); ov.clear();
+    v.onClockValue(0x00, {0, 3});                                                  // не звучит — не трогаем
+    CHECK(ov.empty());
+    // нарастание 60 с
+    Settings sr = v.settings; sr.alarmRampSec = 60; v.setSettings(sr);
+    ov.clear(); v.tick(T(2026, 12, 20, 7, 9, 5));                                  // снуз кончился → звонок снова
+    CHECK(v.mode == Mode::Ringing && v.volume == 1 && has(ov, "0414000001"));
+    ov.clear();
+    v.tick(T(2026, 12, 20, 7, 9, 35));
+    CHECK(v.volume > 5 && v.volume < 9);                                           // середина рампы к 12
+    v.tick(T(2026, 12, 20, 7, 10, 10));
+    CHECK(v.volume == 12);
+    v.stopAlarm(T(2026, 12, 20, 7, 11));
+    // затухание заката: −40 дБ к концу, 1.0 в начале, тишина в самом конце
+    Engine d; d.send = [](const wul::Frame&) {}; d.playSound = [](uint8_t, uint8_t) {}; d.stopSound = [] {};
+    d.dusk.minutes = 20; d.dusk.music = true; d.dusk.volume = 5;
+    const LocalTime t0 = T(2026, 12, 20, 22, 0);
+    d.startDusk(t0);
+    CHECK(d.duskFade(t0) > 0.999f);
+    CHECK(d.duskFade(t0 + 600) < 0.11f && d.duskFade(t0 + 600) > 0.09f);           // середина: −20 дБ
+    CHECK(d.duskFade(t0 + 20 * 60 - 1) < 0.1f);
+    CHECK(d.duskFade(t0 + 20 * 60) < 0.001f);
+    // часы ведут громкость заката к нулю сами — возвращаем заданную
+    std::vector<std::string> od; d.send = [&](const wul::Frame& f) { od.push_back(hex(f)); };
+    d.onClockValue(0x00, {0, 4});
+    CHECK(has(od, "0414000005"));
+    Settings s5; s5.alarmRampSec = 90; s5.duskFadeDb = 33; Dusk d5; auto b5 = packSettings(s5, d5);
+    Settings s6; Dusk d6; CHECK(unpackSettings(b5.data(), b5.size(), s6, d6) && s6.alarmRampSec == 90 && s6.duskFadeDb == 33);
+    Settings s7; CHECK(s7.alarmRampSec == 0 && s7.duskFadeDb == 40);
+  }
+
   printf(fails ? "\n%d CHECK(s) FAILED\n" : "\nДВИЖОК: все сценарии совпали с поведением приложения\n", fails);
   return fails ? 1 : 0;
 }

@@ -102,24 +102,27 @@ std::vector<SleepEntry> unpackLog(const uint8_t* d, size_t n) {
 //                     + [resetCombo][soundIdx][lang 3][tz 48][region 40] — v2
 //                     + [lightOffAfterAlarm] — v3
 //                     + [outputGain][btConfirm] — v4
+//                     + [alarmRampSec][duskFadeDb] — v5
 std::vector<uint8_t> packSettings(const Settings& s, const Dusk& d) {
-  std::vector<uint8_t> b{4, d.minutes, d.music, d.musicIdx, d.volume,
+  std::vector<uint8_t> b{5, d.minutes, d.music, d.musicIdx, d.volume,
                          s.displayBrightness, s.trackBedtime, s.morningQuestion, s.resetCombo, s.soundIdx};
   b.insert(b.end(), s.lang, s.lang + 3);
   b.insert(b.end(), s.tz, s.tz + kTzLen);
   b.insert(b.end(), s.region, s.region + kRegionLen);
   b.push_back(s.lightOffAfterAlarm);
   b.push_back(s.outputGain); b.push_back(s.btConfirm);
+  b.push_back(s.alarmRampSec); b.push_back(s.duskFadeDb);
   return b;
 }
 
 bool unpackSettings(const uint8_t* b, size_t n, Settings& s, Dusk& d) {
-  if (n < 8 || b[0] < 1 || b[0] > 4) return false;
+  if (n < 8 || b[0] < 1 || b[0] > 5) return false;
   d.minutes = b[1]; d.music = b[2]; d.musicIdx = b[3]; d.volume = b[4];
   s.displayBrightness = b[5]; s.trackBedtime = b[6]; s.morningQuestion = b[7];
   const size_t v2len = 10 + 3 + kTzLen + kRegionLen;
   if (b[0] >= 3 && n >= v2len + 1) s.lightOffAfterAlarm = b[v2len];
   if (b[0] >= 4 && n >= v2len + 3) { s.outputGain = clampT<uint8_t>(b[v2len + 1], 10, 100); s.btConfirm = b[v2len + 2]; }
+  if (b[0] >= 5 && n >= v2len + 5) { s.alarmRampSec = clampT<uint8_t>(b[v2len + 3], 0, 180); s.duskFadeDb = clampT<uint8_t>(b[v2len + 4], 0, 60); }
   if (b[0] >= 2 && n >= v2len) {
     s.resetCombo = b[8]; s.soundIdx = clampT<uint8_t>(b[9], 0, kSoundCount - 1);
     std::memcpy(s.lang, b + 10, 3); s.lang[2] = '\0';

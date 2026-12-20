@@ -49,6 +49,8 @@ data class Settings(
   val boardLed: Boolean = false,   // синий светодиод на плате модуля (по умолчанию выключен — корпус прозрачный)
   val outputGain: Int = 50,        // усиление сигнала модуля, % (100 — как было до 2026-11-19)
   val btConfirm: Boolean = true,   // новый телефон в колонку — только после «Снуз» на часах
+  val alarmRampSec: Int = 0,       // нарастание громкости будильника, с (0 — сразу заданная)
+  val duskFadeDb: Int = 40,        // плавное затухание музыки заката, дБ (0 — нет)
 )
 
 /** Табло часов: часы, надпись из 4 знаков или эквалайзер; secondsLeft = 0 — без ограничения. */
@@ -151,6 +153,7 @@ data class WulState(
           st.optString("region", "Europe/Kyiv").ifBlank { "Europe/Kyiv" }, st.optBoolean("resetCombo", true), st.optInt("soundIdx"),
           st.optInt("lightOffAfterAlarm"), st.optBoolean("boardLed", false),
           st.optInt("outputGain", 50).coerceIn(10, 100), st.optBoolean("btConfirm", true),
+          st.optInt("alarmRampSec", 0).coerceIn(0, 180), st.optInt("duskFadeDb", 40).coerceIn(0, 60),
         ),
         ClockState(ck.optBoolean("lightOn"), ck.optInt("lightLevel", 1).coerceIn(1, 20), ck.optBoolean("soundOn"), ck.optBoolean("test"),
           ck.optString("pad", "light").ifBlank { "light" }),

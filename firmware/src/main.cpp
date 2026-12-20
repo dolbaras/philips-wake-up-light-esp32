@@ -73,7 +73,9 @@ static bool keepAlive = true;                  // слать «58 02» раз в
 static const float kLineDc = 1.5f;             // постоянка на выходе ЦАП, В: вход дока (C506/C505) без неё молчит
 static const float kLineGain = 0.48f;          // размах ±1,43 В вокруг 1,5 В — громко как iPad и без хрипа (проверено на слух);
                                                // это «100 %» настройки «Усиление» (settings.outputGain), по умолчанию 50 %
-static uint8_t alarmVol = 0;                   // громкость будильника 0..20; часы доводят до неё свою громкость за 90 с           // кадры часам с паузами (как приложение)
+struct PendingSound { bool on = false; uint8_t idx = 0; uint32_t reqAt = 0; };
+static PendingSound pend;
+static uint32_t volSentAt = 0;                 // когда ушёл последний кадр громкости часов (14 00 00 VV)
 
 // Журнал кадров Philips (диагностика кнопок/протокола): Serial + GET /api/events
 struct RawEvent { uint32_t ms; bool rx; std::string hex; };
@@ -91,7 +93,15 @@ static void logFrame(bool rx, const wul::Frame& f) {
   static const char* H = "0123456789ABCDEF";
   std::string hex{H[f.cmd >> 4], H[f.cmd & 15]};
   for (uint8_t b : f.payload) { hex += ' '; hex += H[b >> 4]; hex += H[b & 15]; }
-  if (rx && f.cmd != 0x09 && !(burst.sent && !burst.done) && !(f.cmd == 0x13 && !f.payload.empty() && (f.payload[0] == 0x4C || f.payload[0] == 0x57))) {
+  // раз в секунду, пока звучит звук, движок спрашивает громкость часов (12 00 → 13 00 …): в журнал — только смена значения
+  if (!rx && f.cmd == 0x12 && f.payload.size() == 1 && f.payload[0] == 0x00 && !(burst.sent && !burst.done)) return;
+  const bool volReply = rx && f.cmd == 0x13 && !f.payload.empty() && f.payload[0] == 0x00;
+  if (volReply && !(burst.sent && !burst.done)) {
+    static std::string lastVol;
+    if (hex == lastVol) return;
+    lastVol = hex;
+  }
+  if (rx && f.cmd != 0x09 && !volReply && !(burst.sent && !burst.done) && !(f.cmd == 0x13 && !f.payload.empty() && (f.payload[0] == 0x4C || f.payload[0] == 0x57))) {
     if (rxOdd.size() >= 12) rxOdd.pop_front();
     rxOdd.push_back(std::to_string(millis() / 1000) + " " + hex.substr(0, 29));
     jr::log("от часов необычный кадр: %s", hex.substr(0, 40).c_str());
@@ -554,6 +564,7 @@ static struct {
   uint32_t lampHoldUntil = 0;           // после заката лампу в такт не зажигаем 4 ч (уснул под музыку — не будить)
   float bandPeak[4] = {}, envPeak = 0;
   int phoneVol = -1;                               // 0..127, последняя громкость от телефона
+  uint32_t unmuteAt = 0;                           // момент открытия тракта: до приёма громкости часами поток приглушён
   int volSeen = -1;                                // громкость часов, которую мы уже видели (чужая смена — в журнал)
   uint32_t keysAt = 0;                             // millis() последнего +/− на часах
 } spk;
@@ -717,6 +728,14 @@ static void spkTick() {
   if (engine.volume != spk.volSeen) {               // громкость часов сменилась не нами
     volNote(keys ? "кнопка" : "часы", engine.volume);
     spk.volSeen = engine.volume;
+    // не кнопка и не телефон — часы «увели» громкость сами: возвращаем (не чаще раза в 2 с)
+    static uint32_t lastFix = 0;
+    if (!keys && spk.active && engine.mode == core::Mode::Idle && spk.volReported <= 20 && engine.volume != spk.volReported &&
+        millis() - lastFix > 2000) {
+      lastFix = millis();
+      jr::log("колонка: часы сменили громкость сами (%u), возвращаю %u", (unsigned)engine.volume, (unsigned)spk.volReported);
+      engine.setVolume(spk.volReported); spk.volSeen = spk.volReported;
+    }
     if (keys && spk.active && engine.mode == core::Mode::Idle && engine.volume != spk.volReported) {   // +/− на часах → телефону
       spk.volReported = engine.volume;
       btsink::reportVolume(engine.volume * 127 / 20);
@@ -736,6 +755,7 @@ static void spkTick() {
     jr::log("колонка: тракт часов открыт (раз %u), телефон %s", (unsigned)spkOpens, btsink::peer().c_str());
     txq.pushFront(wul::setProperty(0x58, {0x01}), millis());   // вперёд: в хвосте очереди (лампа) «58» опаздывала до 1,25 с
     const uint8_t c = spk.phoneVol >= 0 ? phoneToClock(spk.phoneVol) : engine.volume;
+    audio::setBtMute(true); spk.unmuteAt = millis();            // звук пойдёт, когда часы примут громкость (иначе первые 0,3 с — на прежней)
     engine.setVolume(c); spk.volReported = c; spk.volSeen = c;
     volNote("откр", c);
     lmStart();
@@ -747,6 +767,10 @@ static void spkTick() {
     lmStop();
     if (state == Link::Online && !audio::playing()) txq.push(wul::audioStop(), millis());
   }
+  if (spk.unmuteAt && ((volSentAt >= spk.unmuteAt && millis() - volSentAt >= 150) || millis() - spk.unmuteAt > 1500)) {
+    spk.unmuteAt = 0; audio::setBtMute(false);
+  }
+  if (!spk.active && spk.unmuteAt) { spk.unmuteAt = 0; audio::setBtMute(false); }
   if (spk.active && engine.mode == core::Mode::Ringing) {   // звонок важнее: телефон на паузу
     btsink::pause();
     lmStop();
@@ -913,15 +937,15 @@ void setup() {
   engine.onChanged = []() { api::bump(); };
   // мелодий во флеше пока нет — вместо них мягкий прерывистый тон (у каждой мелодии своя высота)
   // мелодии оригинала из внешней флеш; если файла нет — мягкий прерывистый тон своей высоты
-  engine.playSound = [](uint8_t idx, uint8_t vol) {
-    // громкость задают часы (их аудиопроцессор), модуль отдаёт ровный линейный уровень
-    alarmVol = vol;
+  engine.playSound = [](uint8_t idx, uint8_t) {
+    // Громкость задают часы (их аудиопроцессор), модуль отдаёт ровный линейный уровень. Звук стартует не сразу, а когда
+    // часы приняли стартовую громкость (иначе первые 0,3–0,5 с играют на прежней — «слетает» вверх или вниз): см. pendingStart
     // Часами владеет iPhone/iPad из дока: будильники и звук — его (как с завода). Свет модуль сейчас не ведёт, а наш
     // звук лёг бы на общий вход дока поверх звука устройства (и без 58 01 часы его всё равно глушат)
     if (state == Link::Passive) return;
-    if (idx >= core::kSoundCount || !audio::play(core::kSoundFiles[idx], kLineGain * gainK(), true)) audio::tone(440 + idx * 60, kLineGain * gainK() * 0.5f, 0, audio::Ch::Both, true);
+    pend.on = true; pend.idx = idx; pend.reqAt = millis();
   };
-  engine.stopSound = []() { audio::stop(); };
+  engine.stopSound = []() { pend.on = false; audio::stop(); };
   engine.factoryReset = []() { resetAt = millis() + 2500; Serial.println("[btn] сочетание «сброс» (Снуз ×10)");
     jr::log("СБРОС: сочетание Снуз ×10 принято, колонка=%d играет=%d", (int)spk.bt, (int)spk.active); jr::urgent(); };
   // звук будильника/заката раньше играл iPad через аудио дока; у нас — ЦАП PCM5102A (подключим позже)
@@ -1192,6 +1216,8 @@ void loop() {
     static uint32_t prev = 0;
     const uint32_t t = millis();
     if (prev && t - prev > loopGapMax && (spk.active || !spk.bt)) { loopGapMax = t - prev; loopGapAt = t / 1000; }   // в колонке — пока играет
+    static uint32_t lastSlowLog = 0;
+    if (prev && t - prev > 400 && t - lastSlowLog > 5000) { lastSlowLog = t; jr::log("цикл main встал на %u мс (режим %s, звук %d)", (unsigned)(t - prev), core::modeName(engine.mode), (int)audio::playing()); }
     prev = t;
   }
   if (state == Link::Passive) tapPoll();                 // линии слушаем сами, iAP-разбор и клиент молчат
@@ -1237,13 +1263,22 @@ void loop() {
       txq.push(wul::setProperty(0x58, {0x02}), millis());      // класс Audio: один в очереди и всегда впереди лампы и громкости
     }
   }
-  // будильник: громкость часов нарастает от 1 до заданной за 90 с (ступени ET2314 — по децибелам, на слух плавно)
-  static uint8_t rampSent = 255;
-  if (engine.mode == core::Mode::Ringing && alarmVol && now && state == Link::Online) {
-    const float k = std::min(1.f, static_cast<float>(now - engine.ringStart) / 90.f);
-    const uint8_t v = static_cast<uint8_t>(1 + (alarmVol - 1) * k + 0.5f);
-    if (v != rampSent && txq.size() < 8) { rampSent = v; txq.push(wul::setProperty(0x00, {0x00, v}), millis()); }
-  } else rampSent = 255;
+  // Старт звука: ждём, пока часы примут стартовую громкость (кадр ушёл + 150 мс на применение), но не дольше 2,5 с
+  if (pend.on) {
+    if (state != Link::Online) pend.on = false;
+    else if ((volSentAt >= pend.reqAt && millis() - volSentAt >= 150) || millis() - pend.reqAt > 2500) {
+      pend.on = false;
+      const uint8_t idx = pend.idx;
+      if (idx >= core::kSoundCount || !audio::play(core::kSoundFiles[idx], kLineGain * gainK(), true))
+        audio::tone(440 + idx * 60, kLineGain * gainK() * 0.5f, 0, audio::Ch::Both, true);
+    }
+  }
+  // Затухание заката — плавное, программное (громкость часов ступенями, и они сами её уводят — см. Engine::holdVolume)
+  static uint32_t lastFade = 0;
+  if (millis() - lastFade >= 200) {
+    lastFade = millis();
+    if (engine.mode == core::Mode::Dusk && audio::playing() && now) audio::setVolume(kLineGain * gainK() * engine.duskFade(now));
+  }
   // замер темпа: по одному чтению в очередь, пока не кончится пачка; потом ждём хвост ответов 1,5 с
   if (burst.sent && !burst.done) {
     if (state != Link::Online || engine.mode != core::Mode::Idle) { burst.left = 0; burst.done = true; txGapMs = burst.saved; jr::log("замер темпа прерван (линия/режим)"); }
@@ -1268,6 +1303,7 @@ void loop() {
       }
       audio58 = f.payload[1]; audioAt = millis();
     }
+    if (f.cmd == 0x14 && f.payload.size() == 3 && f.payload[0] == 0x00) volSentAt = millis();   // кадр громкости часов
     logFrame(false, f);
     client->send(f); txq.popSent(millis()); lastTxAt = millis();
   }

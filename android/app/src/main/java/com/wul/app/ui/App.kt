@@ -147,6 +147,9 @@ fun App(vm: MainViewModel) {
             Spacer(Modifier.weight(1f))
             CircularProgressIndicator(color = c.dawn)
             Muted(tr("Подключаюсь к ", "Connecting to ") + (if (viaSpeaker) "Bluetooth" else target ?: "—") + "…", Modifier.padding(top = 16.dp), 15)
+            if (online) TextButton(onClick = { vm.askTokenAgain() }, modifier = Modifier.padding(top = 12.dp)) {
+              Text(tr("Модуль просит токен — ввести", "The module asks for a token — enter it"), color = c.dawn, fontSize = 15.sp)
+            }
             if (!online) TextButton(onClick = { changing = true }, modifier = Modifier.padding(top = 12.dp)) {
               Text(tr("Сменить модуль", "Change module"), color = c.dawn, fontSize = 15.sp)
             }

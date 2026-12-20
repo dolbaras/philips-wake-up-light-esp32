@@ -1,5 +1,6 @@
 #include "engine.h"
 #include <algorithm>
+#include <cmath>
 
 namespace core {
 
@@ -107,7 +108,10 @@ void Engine::ring(const Alarm& a, LocalTime now) {
   if (a.sound) {
     out(wul::setProperty(0x58, {0x01}));                                // аудиотракт, как приложение
     out(wul::setAlarmVolume(a.volume));                                 // 0x14 ALMVOL
-    if (playSound) playSound(a.soundIdx, a.volume);
+    ringVol_ = std::min<uint8_t>(a.volume, 20);
+    const uint8_t start = settings.alarmRampSec && ringVol_ > 1 ? 1 : ringVol_;   // без нарастания — сразу заданная
+    out(wul::setVolume(start)); volume = start; holdVolume(start);      // звук стартует, только когда часы приняли громкость
+    if (playSound) playSound(a.soundIdx, ringVol_);
   }
   mode = Mode::Ringing; activeAlarmId = a.id; ringStart = now;
   changed();
@@ -116,7 +120,7 @@ void Engine::ring(const Alarm& a, LocalTime now) {
 void Engine::finishAlarm(LocalTime now, bool dismissClock) {
   ramp_.on = false;                                                     // своя рампа — замереть на текущей яркости
   if (dismissClock) out(wul::alarmDismiss());                           // 4F 11 = пауза кривой: лампа остаётся гореть
-  if (stopSound) stopSound();
+  silence();
   if (Alarm* a = find(activeAlarmId)) {
     markDone(a->id, activeOcc);
     if (a->days == 0) { a->enabled = false; if (persistAlarms) persistAlarms(); }   // Once
@@ -144,7 +148,7 @@ void Engine::stopAlarm(LocalTime now) {
 void Engine::snoozeAlarm(LocalTime now) {
   if (mode != Mode::Ringing) return;
   out(wul::snooze());                                                   // 56 01
-  if (stopSound) stopSound();
+  silence();
   const Alarm* a = find(activeAlarmId);
   snoozeUntil = now + (a ? a->snoozeMin : 9) * 60u;
   if (settings.trackBedtime && !log.empty() && log.back().end == 0) log.back().snoozes++;
@@ -162,7 +166,7 @@ void Engine::startDusk(LocalTime now) {
   if (duskMusic_) {
     out(wul::audioPlay());                                              // 58 02
     out(wul::setVolume(dusk.volume));
-    volume = dusk.volume;
+    volume = dusk.volume; holdVolume(volume);
     if (playSound) playSound(dusk.musicIdx, dusk.volume);
   }
   mode = Mode::Dusk; duskEnd = now + dusk.minutes * 60u; lastMusicAt_ = now;
@@ -182,7 +186,7 @@ void Engine::stopDusk(LocalTime /*now*/, bool lightOffToo) {
     out(wul::audioStop());                                              // 58 00
     out(wul::setVolume(0));
     volume = 0;
-    if (stopSound) stopSound();
+    silence();
   }
   mode = Mode::Idle; duskEnd = 0; duskMusic_ = false;
   if (lightOffToo) lightOff();                                          // «Погасить»: иначе лампа замирает на текущем уровне
@@ -192,8 +196,30 @@ void Engine::stopDusk(LocalTime /*now*/, bool lightOffToo) {
 // ---------- настройки / будильники ----------
 void Engine::setVolume(uint8_t v) {
   volume = std::min<uint8_t>(v, 20);
+  if (hold_) { want_ = volume; if (mode == Mode::Ringing) ringVol_ = volume; }   // ползунок в приложении — новая цель, не «сбой»
   out(wul::setVolume(volume));
   changed();
+}
+
+// Громкость часов во время звука удерживаем сами: у часов своё мнение (на закате они ведут громкость к нулю
+// ступенями, при ключах «+/−» и перезапуске звука могут сменить её) — звук «слетал» с заданного уровня.
+void Engine::holdVolume(uint8_t v) { hold_ = true; want_ = std::min<uint8_t>(v, 20); }
+void Engine::silence() { hold_ = false; if (stopSound) stopSound(); }
+void Engine::assertVolume() {
+  if (!hold_ || volume == want_ || asserts_ >= 3) return;
+  ++asserts_;
+  out(wul::setVolume(want_));
+}
+// Затухание заката — программное (плавное, не ступенями часов): −duskFadeDb дБ к концу, последние 3 % — в тишину.
+float Engine::duskFade(LocalTime now) const {
+  if (mode != Mode::Dusk || !duskMusic_ || !settings.duskFadeDb || dusk.minutes == 0) return 1.f;
+  const float total = dusk.minutes * 60.f;
+  const float left = duskEnd > now ? static_cast<float>(duskEnd - now) : 0.f;
+  float p = 1.f - left / total;
+  p = p < 0.f ? 0.f : p > 1.f ? 1.f : p;
+  float g = std::pow(10.f, -settings.duskFadeDb * p / 20.f);
+  if (p > 0.97f) g *= (1.f - p) / 0.03f;
+  return g;
 }
 
 void Engine::setDisplayBrightness(uint8_t v) {
@@ -208,6 +234,9 @@ void Engine::setDuskSettings(const Dusk& d) {
   dusk.minutes = std::max<uint8_t>(5, std::min<uint8_t>(60, static_cast<uint8_t>((d.minutes + 2) / 5 * 5)));
   dusk.musicIdx = std::min<uint8_t>(d.musicIdx, kSoundCount - 1);
   dusk.volume = std::min<uint8_t>(d.volume, 20);
+  if (mode == Mode::Dusk && duskMusic_ && hold_ && want_ != dusk.volume) {   // громкость изменили на ходу — часы за ней
+    volume = dusk.volume; want_ = volume; out(wul::setVolume(volume));
+  }
   if (persistSettings) persistSettings();
   changed();
 }
@@ -224,12 +253,13 @@ void Engine::setSettings(const Settings& s) {
 void Engine::previewSound(uint8_t idx, uint8_t vol) {
   out(wul::setProperty(0x58, {0x01}));
   out(wul::setVolume(std::min<uint8_t>(vol, 20)));
+  volume = std::min<uint8_t>(vol, 20); holdVolume(volume);
   if (playSound) playSound(std::min<uint8_t>(idx, kSoundCount - 1), vol);
 }
 
 void Engine::stopPreview() {
   out(wul::audioStop());
-  if (stopSound) stopSound();
+  silence();
 }
 
 bool Engine::upsertAlarm(Alarm a, LocalTime now) {
@@ -304,7 +334,7 @@ void Engine::onClockValue(uint8_t prop, const std::vector<uint8_t>& v) {
     if (v[3] >= 1 && v[3] <= 20) lightLevel = v[3];
   }
   else if (prop == 0x57 && !v.empty()) curveStatus = v.back();
-  else if (prop == 0x00 && v.size() >= 2) volume = v[1];
+  else if (prop == 0x00 && v.size() >= 2) { volume = v[1]; assertVolume(); }
   else return;
   changed();
 }
@@ -326,11 +356,11 @@ void Engine::setSound(bool on) {
   if (on) {
     if (volume == 0) volume = 8;
     out(wul::setProperty(0x58, {0x01}));                                // тракт звука дока
-    out(wul::setVolume(volume));
+    out(wul::setVolume(volume)); holdVolume(volume);
     if (playSound) playSound(settings.soundIdx, volume);
   } else {
     out(wul::audioStop());
-    if (stopSound) stopSound();
+    silence();
   }
   changed();
 }
@@ -384,14 +414,14 @@ void Engine::onButton(uint8_t code, uint8_t level, LocalTime now, uint32_t ms) {
       padSound = true;
       if (alarm) stopAlarm(now);
       else if (mode == Mode::Dusk) {
-        if (duskMusic_) { out(wul::audioStop()); if (stopSound) stopSound(); duskMusic_ = false; }
+        if (duskMusic_) { out(wul::audioStop()); silence(); duskMusic_ = false; }
       } else setSound(!soundOn);
       break;
     case 0x05: case 0x06:
       padSound = true;
       // звук идёт — часы меняют громкость сами и присылают новую (1..20): только запоминаем, иначе спорим с ними;
       // звука нет — level 0, громкость ведём мы
-      if (level >= 1 && level <= 20) { volume = level; changed(); }
+      if (level >= 1 && level <= 20) { volume = level; if (hold_) { want_ = level; if (mode == Mode::Ringing) ringVol_ = level; } changed(); }
       else setVolume(code == 0x05 ? std::min(20, volume + 1) : std::max(0, volume - 1));
       break;
     case 0x04:                                                          // Снуз
@@ -420,6 +450,9 @@ void Engine::onButton(uint8_t code, uint8_t level, LocalTime now, uint32_t ms) {
 
 // ---------- такт ----------
 void Engine::tick(LocalTime now) {
+  asserts_ = 0;
+  if (hold_ && volume != want_) assertVolume();                          // часы сменили громкость сами — вернуть
+  if (hold_ && connected && now != lastVolPoll_) { lastVolPoll_ = now; out(wul::getProperty(0x00)); }   // часы о смене сами не сообщают — спрашиваем раз в секунду
   tickRamp(now);
   if (autoOffAt_ && now >= autoOffAt_) {
     autoOffAt_ = 0;
@@ -434,6 +467,11 @@ void Engine::tick(LocalTime now) {
 
   switch (mode) {
     case Mode::Ringing:
+      if (hold_ && settings.alarmRampSec && ringVol_ > 1) {            // нарастание: от 1 до заданной за alarmRampSec секунд
+        const float k = std::min(1.f, static_cast<float>(now - ringStart) / settings.alarmRampSec);
+        const uint8_t v = static_cast<uint8_t>(1 + (ringVol_ - 1) * k + 0.5f);
+        if (v != want_) { want_ = v; volume = v; out(wul::setVolume(v)); }
+      }
       if (now - ringStart >= static_cast<LocalTime>(kRingTimeoutSec)) finishAlarm(now, true);
       return;
     case Mode::Snoozed:
@@ -442,7 +480,7 @@ void Engine::tick(LocalTime now) {
     case Mode::Dusk:
       if (duskMusic_ && now - lastMusicAt_ >= 1) { lastMusicAt_ = now; out(wul::audioPlay()); }  // держим звук, как приложение
       if (now >= duskEnd) {
-        if (duskMusic_) { out(wul::audioStop()); if (stopSound) stopSound(); }
+        if (duskMusic_) { out(wul::audioStop()); silence(); }
         mode = Mode::Idle; duskEnd = 0; duskMusic_ = false;
         changed();
       }
@@ -486,7 +524,10 @@ bool Engine::restore(const Snapshot& s, LocalTime now) {
       if (s.duskEnd <= now || s.duskEnd > now + 61 * 60u) break;
       mode = Mode::Dusk; duskEnd = s.duskEnd; lastMusicAt_ = now;
       duskMusic_ = s.duskMusic && !externalAudio;
-      if (duskMusic_ && playSound) playSound(dusk.musicIdx, dusk.volume);   // мелодия оборвалась вместе с перезагрузкой
+      if (duskMusic_) {                                                 // мелодия оборвалась вместе с перезагрузкой
+        out(wul::setVolume(dusk.volume)); volume = dusk.volume; holdVolume(volume);
+        if (playSound) playSound(dusk.musicIdx, dusk.volume);
+      }
       ok = true;
       break;
     case Mode::Sunrise:                                                 // к звонку tick сам перейдёт в ring()

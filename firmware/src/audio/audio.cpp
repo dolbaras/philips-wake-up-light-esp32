@@ -48,6 +48,7 @@ static void setRate(uint32_t hz) {
 // Буфер стереокадров → I2S в текущей разрядности
 static int32_t out_[256 * 2];
 static int outN_ = 0;
+static uint32_t lastFlush_ = 0, flushGapMax_ = 0;   // самый долгий промежуток между блоками в I2S, мс (≥ 23 мс — DMA пустел)
 static void flushOut() {
   if (!outN_) return;
   size_t w;
@@ -58,6 +59,7 @@ static void flushOut() {
     e = i2s_write(kPort, out_, outN_ * 4, &w, portMAX_DELAY);
   } else e = i2s_write(kPort, out_, outN_ * 8, &w, portMAX_DELAY);
   outN_ = 0; ++frames_;
+  { const uint32_t now = millis(); if (lastFlush_ && now - lastFlush_ > flushGapMax_) flushGapMax_ = now - lastFlush_; lastFlush_ = now; }
   // I2S не встал — i2s_write не блокирует, и задача (приоритет 3 на ядре 0) не отдала бы процессор: сторожевой таймер
   if (e != ESP_OK) vTaskDelay(pdMS_TO_TICKS(20));
 }
@@ -169,12 +171,26 @@ static void pushFrame(int32_t l, int32_t r) {
 class FlashSource : public AudioFileSource {
  public:
   bool open(const char* name) override { pos_ = 0; open_ = melodies::find(name, off_, size_); return open_; }
+  // Петля: на конце файла источник продолжает с начала — декодер не видит границы и не пересоздаётся, паузы нет.
+  // Файлы петель (tools/make_loops.py) состоят из целых кадров, конец переходит в начало без потери отсчётов.
+  void setLoop(bool on) { loop_ = on; }
   uint32_t read(void* data, uint32_t len) override {
-    if (!open_) return 0;
-    if (len > size_ - pos_) len = size_ - pos_;
-    if (len) xflash::read(off_ + pos_, static_cast<uint8_t*>(data), len);
-    pos_ += len; return len;
+    if (!open_ || !size_) return 0;
+    auto* p = static_cast<uint8_t*>(data);
+    uint32_t done = 0;
+    while (done < len) {
+      if (pos_ >= size_) {
+        if (!loop_) break;
+        pos_ = 0; ++wraps_;
+      }
+      uint32_t n = len - done;
+      if (n > size_ - pos_) n = size_ - pos_;
+      xflash::read(off_ + pos_, p + done, n);
+      pos_ += n; done += n;
+    }
+    return done;
   }
+  uint32_t wraps() const { return wraps_; }
   bool seek(int32_t pos, int dir) override {
     int64_t p = dir == SEEK_SET ? pos : dir == SEEK_CUR ? pos_ + pos : static_cast<int64_t>(size_) + pos;
     if (p < 0 || p > size_) return false;
@@ -185,11 +201,14 @@ class FlashSource : public AudioFileSource {
   uint32_t getSize() override { return size_; }
   uint32_t getPos() override { return pos_; }
  private:
-  uint32_t off_ = 0, size_ = 0, pos_ = 0;
-  bool open_ = false;
+  uint32_t off_ = 0, size_ = 0, pos_ = 0, wraps_ = 0;
+  bool open_ = false, loop_ = false;
 };
 
 // --- вывод декодера: в наш I2S с громкостью ---
+static float gainCur_ = 0.f;                         // сглаженная громкость (идёт к gain_)
+static uint32_t fadeN_ = 0;
+static const uint32_t kFadeIn = 882;                 // 20 мс при 44,1 кГц
 class I2SOut : public AudioOutput {
  public:
   bool begin() override { return true; }
@@ -201,7 +220,12 @@ class I2SOut : public AudioOutput {
     MakeSampleStereo16(s);
     // Записи оригинала тихие (пики ~−9 дБ, много тишины): усиливаем в drive_ раз и мягко ограничиваем
     // пики (приближение tanh) — средняя громкость растёт без жёсткого клиппинга и хрипа.
-    const float d = drive_, g = gain_ * 2147483647.f;
+    // Громкость меняется плавно (≈15 мс): ползунок и затухание заката без «ступенек» и щелчков;
+    // первые 20 мс файла — нарастание (у декодера на старте нет перекрытия с прошлым кадром).
+    gainCur_ += (gain_ - gainCur_) * 0.0015f;
+    float fade = 1.f;
+    if (fadeN_ < kFadeIn) fade = static_cast<float>(fadeN_++) / kFadeIn;
+    const float d = drive_, g = gainCur_ * fade * 2147483647.f;
     auto shape = [d](int16_t v) {
       float x = v * (d / 32768.f);
       if (d > 1.01f) { x = x > 3.f ? 3.f : x < -3.f ? -3.f : x; x = x * (27.f + x * x) / (27.f + 9.f * x * x); }
@@ -226,6 +250,8 @@ static bool mp3Open(const char* name) {
   mp3Close();
   if (!src_.open(name)) return false;
   mp3_ = new AudioGeneratorMP3();
+  src_.setLoop(req_loop_);
+  gainCur_ = gain_; fadeN_ = 0;
   if (!mp3_->begin(&src_, &out_dev_)) { mp3Close(); return false; }
   strncpy(now_, name, sizeof now_ - 1); mp3_on_ = true;
   return true;
@@ -272,6 +298,8 @@ static const size_t kBtBuf = 16384, kBtPrefill = 8192;    // ≈93 мс и ≈46
 static StreamBufferHandle_t bt_ = nullptr;
 static volatile uint32_t btRate_ = 44100, btLast_ = 0;
 static volatile float btGain_ = 0.48f;
+static volatile bool btMute_ = false;
+static float btGainCur_ = 0.f;                        // сглаженная громкость потока: без щелчков на ползунке и при старте
 static bool btRun_ = false;
 static uint32_t btDry_ = 0;                          // millis(), с которого кольцо пустое
 static volatile uint32_t btDrops_ = 0, btUnder_ = 0, btGapMax_ = 0;   // btGapMax_ — самый долгий перерыв данных телефона, мс
@@ -315,6 +343,7 @@ void btWrite(const uint8_t* pcm, uint32_t len) {
 }
 bool btBuffer() { if (!bt_) bt_ = xStreamBufferCreate(kBtBuf, 4); return bt_ != nullptr; }
 void btRate(uint32_t hz) { if (hz >= 8000 && hz <= 48000) btRate_ = hz; }
+void setBtMute(bool on) { btMute_ = on; }
 void setBtGain(float g) { btGain_ = g < 0 ? 0 : g > 1 ? 1 : g; }
 void setEq(bool on, float hpHz, float body, float presence, float treble) {
   dspHp_ = hpHz; dspBody_ = body; dspPres_ = presence; dspTreb_ = treble;
@@ -362,8 +391,12 @@ static bool btBlock() {
   }
   btDry_ = 0;
   if (outS_.n < 100000000) outS_.add(pcm, n);
-  const float g = btGain_ * 65536.f;
-  for (size_t i = 0; i < n; ++i) pushFrame(static_cast<int32_t>(pcm[2 * i] * g), static_cast<int32_t>(pcm[2 * i + 1] * g));
+  const float gt = btMute_ ? 0.f : btGain_;
+  for (size_t i = 0; i < n; ++i) {
+    btGainCur_ += (gt - btGainCur_) * 0.002f;       // ≈10 мс
+    const float g = btGainCur_ * 65536.f;
+    pushFrame(static_cast<int32_t>(pcm[2 * i] * g), static_cast<int32_t>(pcm[2 * i + 1] * g));
+  }
   if (btLast_ && millis() - btLast_ > btGapMax_) btGapMax_ = millis() - btLast_;
   btLast_ = millis();
   return true;
@@ -461,13 +494,13 @@ bool bands(float rms[4], float& env) {
 }
 
 const char* status() {
-  static char s[384];
-  snprintf(s, sizeof s, "%s, блоков %u, тон %d, mp3 %s (сбоев %u), частота %u, бит %d, громкость %.2f, пик %d, смещение %.2f В, мост %d, звучание %s %.0f/%+.0f/%+.0f/%+.0f, BT: %s кольцо %u потерь %u провалов %u, память %u/%u, стек звука своб. %u", status_,
+  static char s[448];
+  snprintf(s, sizeof s, "%s, блоков %u, тон %d, mp3 %s (сбоев %u), частота %u, бит %d, громкость %.2f, пик %d, смещение %.2f В, мост %d, звучание %s %.0f/%+.0f/%+.0f/%+.0f, BT: %s кольцо %u потерь %u провалов %u, память %u/%u, стек звука своб. %u, петель %u, макс. интервал блоков %u мс", status_,
            (unsigned)frames_, (int)on_, mp3_on_ ? now_ : "—", (unsigned)mp3Fails_, (unsigned)rate_, bits_, (double)gain_, (int)peak_, (double)dc(), (int)bridge_,
            dsp_ ? "вкл" : "выкл", (double)dspHp_, (double)dspBody_, (double)dspPres_, (double)dspTreb_, btActive() ? "играет" : "—", bt_ ? (unsigned)xStreamBufferBytesAvailable(bt_) : 0u, (unsigned)btDrops_, (unsigned)btUnder_,
            (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
-           task_ ? (unsigned)uxTaskGetStackHighWaterMark(task_) : 0u);
-  peak_ = 0;
+           task_ ? (unsigned)uxTaskGetStackHighWaterMark(task_) : 0u, (unsigned)src_.wraps(), (unsigned)flushGapMax_);
+  peak_ = 0; flushGapMax_ = 0;
   return s;
 }
 

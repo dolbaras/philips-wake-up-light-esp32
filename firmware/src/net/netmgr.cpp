@@ -139,7 +139,11 @@ void begin(const char* seedSsid, const char* seedPass) {
   // причину каждого обрыва — в постоянный журнал: 2026-12-18 сеть пропала на ~5 мин сразу после конца заката, причина осталась неизвестна
   WiFi.onEvent([](arduino_event_id_t ev, arduino_event_info_t info) {
     if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) jr::log("Wi-Fi: обрыв, причина %d, сигнал-канал %u", (int)info.wifi_sta_disconnected.reason, (unsigned)info.wifi_sta_disconnected.rssi);
-    else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) jr::log("Wi-Fi: подключён, %s", WiFi.localIP().toString().c_str());
+    else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      // Питание от сети: энергосбережение Wi-Fi (спит между маяками) даёт задержки ответа до 100–300 мс — выключаем
+      WiFi.setSleep(false);
+      jr::log("Wi-Fi: подключён, %s", WiFi.localIP().toString().c_str());
+    }
   });
   if (!cfg.ssid.empty()) WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
   if (!cfg.setupDone || cfg.ssid.empty()) startAp();

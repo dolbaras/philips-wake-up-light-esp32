@@ -11,9 +11,9 @@ android {
     applicationId = "com.wul.app"
     minSdk = 28                 // Android 9
     targetSdk = 35
-    versionCode = 14
+    versionCode = 16
     resValue("string", "app_name", "Wake-up Light")
-    versionName = "1.6.0"
+    versionName = "1.6.2"
   }
   buildTypes {
     release {
